@@ -6,9 +6,20 @@
 
 namespace {
 
-LONG WINAPI CrashFilter(EXCEPTION_POINTERS*) {
+LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep) {
     // 崩溃时务必把被隐藏的系统任务栏还回去，避免用户"桌面没了任务栏"。
+    if (ep && ep->ExceptionRecord) {
+        LOG(L"!!! UNHANDLED EXCEPTION code=0x%08X addr=%p flags=0x%08X",
+            static_cast<unsigned>(ep->ExceptionRecord->ExceptionCode),
+            ep->ExceptionRecord->ExceptionAddress, static_cast<unsigned>(ep->ExceptionRecord->ExceptionFlags));
+        if (ep->ExceptionRecord->NumberParameters > 1) {
+            LOG(L"    param0=0x%p param1=0x%p",
+                reinterpret_cast<void*>(ep->ExceptionRecord->ExceptionInformation[0]),
+                reinterpret_cast<void*>(ep->ExceptionRecord->ExceptionInformation[1]));
+        }
+    }
     TaskbarController::EmergencyRestoreTaskbar();
+    LOG(L"!!! after emergency taskbar restore");
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
