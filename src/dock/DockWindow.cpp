@@ -70,6 +70,77 @@ float ComputeContainerThicknessDip(const DockConfig& cfg) {
     return cfg.bottomMargin + cfg.paddingY * 2.0f + cfg.iconSize * cfg.magnification + 116.0f;
 }
 
+// 检测位图非透明内容边界（透明边裁剪），返回内容矩形 [left, top, right, bottom]（含）。
+// 用于统一不同来源图标的内容占比，避免微信/WorkBuddy 等无留白图标显得偏大。
+bool ComputeContentBounds(const IconBitmap& bmp, int& left, int& top, int& right, int& bottom) {
+    left = top = 100000000;
+    right = bottom = -1;
+    const int w = bmp.width;
+    const int h = bmp.height;
+    const uint8_t* px = bmp.bgra.data();
+    constexpr uint8_t kAlphaThresh = 8;  // alpha 大于此值视为不透明
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* row = px + static_cast<size_t>(y) * w * 4;
+        for (int x = 0; x < w; ++x) {
+            if (row[x * 4 + 3] > kAlphaThresh) {
+                if (x < left) left = x;
+                if (x > right) right = x;
+                if (y < top) top = y;
+                if (y > bottom) bottom = y;
+            }
+        }
+    }
+    return right >= left && bottom >= top;
+}
+
+// 将位图内容（裁剪透明边后）缩放并居中绘制到 targetPx×targetPx，内容占 contentRatio 比例。
+// 使所有图标（无论源图留白多少）视觉大小统一。
+IconBitmap NormalizeIconBitmap(const IconBitmap& src, int targetPx, float contentRatio) {
+    IconBitmap out;
+    if (src.Empty() || targetPx <= 0) return out;
+    int left, top, right, bottom;
+    if (!ComputeContentBounds(src, left, top, right, bottom)) return src;  // 全透明，原样返回
+
+    const int cw = right - left + 1;
+    const int ch = bottom - top + 1;
+    if (cw <= 0 || ch <= 0) return src;
+
+    // 内容目标尺寸：占 targetPx 的 contentRatio，且保持长宽比。
+    const float contentPx = targetPx * contentRatio;
+    const float scale = std::min(contentPx / cw, contentPx / ch);
+    const int dstW = std::max(1, static_cast<int>(std::lround(cw * scale)));
+    const int dstH = std::max(1, static_cast<int>(std::lround(ch * scale)));
+    const int offX = (targetPx - dstW) / 2;
+    const int offY = (targetPx - dstH) / 2;
+
+    out.width = targetPx;
+    out.height = targetPx;
+    out.bgra.assign(static_cast<size_t>(targetPx) * targetPx * 4, 0);
+
+    // 最近邻采样（内容已接近目标尺寸，简单缩放即可，避免边缘发虚）。
+    const uint8_t* s = src.bgra.data();
+    for (int dy = 0; dy < dstH; ++dy) {
+        const int sy = top + static_cast<int>(dy / scale);
+        if (sy < 0 || sy >= src.height) continue;
+        const int oy = offY + dy;
+        if (oy < 0 || oy >= targetPx) continue;
+        for (int dx = 0; dx < dstW; ++dx) {
+            const int sx = left + static_cast<int>(dx / scale);
+            if (sx < 0 || sx >= src.width) continue;
+            const int ox = offX + dx;
+            if (ox < 0 || ox >= targetPx) continue;
+            const size_t si = (static_cast<size_t>(sy) * src.width + sx) * 4;
+            const size_t di = (static_cast<size_t>(oy) * targetPx + ox) * 4;
+            out.bgra[di + 0] = s[si + 0];
+            out.bgra[di + 1] = s[si + 1];
+            out.bgra[di + 2] = s[si + 2];
+            out.bgra[di + 3] = s[si + 3];
+        }
+    }
+    return out;
+}
+
+
 TaskbarMode ParseTaskbarMode(const std::wstring& s) {
     if (s == L"hide") return TaskbarMode::Hide;
     if (s == L"appbar") return TaskbarMode::AppBar;
@@ -566,37 +637,16 @@ void DockWindow::UploadItemSurface(ItemEntry& item) {
     const int targetPx = mathx::Clamp(
         static_cast<int>(std::ceil(m_config.iconSize * m_config.magnification * m_dpiScale)), 64, 256);
 
-    if (item.bitmap.width > targetPx || item.bitmap.height > targetPx) {
-        if (!item.surface) {
-            item.surface = m_comp.CreateDrawingSurface(targetPx, targetPx);
-        } else {
-            item.surface.Resize({targetPx, targetPx});
-        }
-        winrt::com_ptr<ID2D1Bitmap1> srcBitmap;
-        const auto props = D2D1::BitmapProperties1(
-            D2D1_BITMAP_OPTIONS_NONE,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-        if (SUCCEEDED(m_gfx.ResourceContext()->CreateBitmap(
-                D2D1::SizeU(static_cast<UINT32>(item.bitmap.width), static_cast<UINT32>(item.bitmap.height)),
-                item.bitmap.bgra.data(), static_cast<UINT32>(item.bitmap.width) * 4, props, srcBitmap.put())) &&
-            srcBitmap) {
-            m_comp.Draw(item.surface, targetPx, targetPx, [&](ID2D1DeviceContext* ctx) {
-                const D2D1_RECT_F dst{0.0f, 0.0f, static_cast<float>(targetPx), static_cast<float>(targetPx)};
-                const D2D1_RECT_F src{0.0f, 0.0f, static_cast<float>(item.bitmap.width),
-                                      static_cast<float>(item.bitmap.height)};
-                ctx->DrawBitmap(srcBitmap.get(), &dst, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, &src);
-            });
-            item.brush.Surface(item.surface);
-            return;
-        }
-    }
+    // 统一图标内容占比：裁剪透明边后按 88% 居中缩放，避免无留白图标（微信/WorkBuddy 等）显得偏大。
+    IconBitmap normalized = NormalizeIconBitmap(item.bitmap, targetPx, 0.88f);
+    const IconBitmap& src = normalized.Empty() ? item.bitmap : normalized;
 
     if (!item.surface) {
-        item.surface = m_comp.CreateDrawingSurface(item.bitmap.width, item.bitmap.height);
+        item.surface = m_comp.CreateDrawingSurface(src.width, src.height);
     } else {
-        item.surface.Resize({item.bitmap.width, item.bitmap.height});
+        item.surface.Resize({src.width, src.height});
     }
-    m_comp.Upload(item.surface, item.bitmap.width, item.bitmap.height, item.bitmap.bgra.data());
+    m_comp.Upload(item.surface, src.width, src.height, src.bgra.data());
     item.brush.Surface(item.surface);
 }
 
@@ -1307,6 +1357,8 @@ void DockWindow::UnregisterHotKey() {
 
 void DockWindow::BeginHotkeyRecord() {
     m_recordingHotkey = true;
+    // 先注销旧热键，避免录制期间按下旧组合键触发全局呼出干扰录制。
+    UnregisterHotKey();
     // 提示用户按下新组合键。
     const float cx = m_containerDipW * 0.5f;
     const float ty = (m_layout.orientation == DockOrientation::Bottom) ? m_layout.plateY : 0.0f;
@@ -1449,46 +1501,66 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
     m_tooltip.HideImmediately();
 
     const TaskbarMode mode = ParseTaskbarMode(m_config.taskbarMode);
-    std::vector<ContextMenuItem> menu = {
-        {kGlobalCmdAddItem, L"+ 添加应用或文件到 Dock…", !m_config.lockDock, false, false, false},
-        ContextMenuItem::Separator(),
-    };
+
+    // 二级菜单分组：外观 / 行为 / 任务栏
+    ContextMenuItem appearance;
+    appearance.label = L"外观设置";
+    appearance.id = -1;
     for (int i = 0; i < 5; ++i) {
-        menu.push_back({kGlobalCmdThemeBase + i, std::wstring(L"外观：") + kThemeNames[i], true,
-                        m_config.dockTheme == kThemeIds[i], false, false});
+        appearance.children.push_back(
+            {kGlobalCmdThemeBase + i, kThemeNames[i], true, m_config.dockTheme == kThemeIds[i], false, false});
     }
+    appearance.children.push_back(ContextMenuItem::Separator());
     for (int i = 0; i < 3; ++i) {
-        menu.push_back({kGlobalCmdIndicatorBase + i, std::wstring(L"运行指示：") + kIndicatorNames[i], true,
-                        m_config.indicatorStyle == kIndicatorIds[i], false, false});
+        appearance.children.push_back({kGlobalCmdIndicatorBase + i, std::wstring(L"运行指示：") + kIndicatorNames[i],
+                                       true, m_config.indicatorStyle == kIndicatorIds[i], false, false});
     }
     for (int i = 0; i < 5; ++i) {
-        menu.push_back({kGlobalCmdIndColorBase + i, std::wstring(L"运行指示颜色：") + kIndicatorColorNames[i],
-                        true, m_config.indicatorColor == kIndicatorColorIds[i], false, false});
+        appearance.children.push_back({kGlobalCmdIndColorBase + i,
+                                       std::wstring(L"运行指示颜色：") + kIndicatorColorNames[i], true,
+                                       m_config.indicatorColor == kIndicatorColorIds[i], false, false});
     }
-    menu.insert(menu.end(), {
-        ContextMenuItem::Separator(),
-        {kGlobalCmdMagnify, L"鱼眼放大动效", true, m_config.magnification > 1.0f, false, false},
-        {kGlobalCmdMacIcons, L"macOS 原生图标美化", true, m_config.useMacSystemIcons, false, false},
+    appearance.children.push_back(ContextMenuItem::Separator());
+    appearance.children.push_back(
+        {kGlobalCmdMagnify, L"鱼眼放大动效", true, m_config.magnification > 1.0f, false, false});
+    appearance.children.push_back(
+        {kGlobalCmdMacIcons, L"macOS 原生图标美化", true, m_config.useMacSystemIcons, false, false});
+
+    ContextMenuItem behavior;
+    behavior.label = L"行为设置";
+    behavior.id = -1;
+    behavior.children = {
         {kGlobalCmdFollowMouse, L"跟随鼠标切换屏幕", true, m_config.followMouseMonitor, false, false},
         {kGlobalCmdSmartHide, L"智能自动隐藏", true, m_config.smartHide, false, false},
         {kGlobalCmdAutoHideDock, L"自动隐藏 Dock（触边/快捷键呼出）", true, m_config.autoHideDock, false, false},
         {kGlobalCmdToggleHotkey, L"启用快捷键呼出 Dock", true, m_config.hotkeyEnabled, false, false},
+        {kGlobalCmdLockDock, L"锁定 Dock（禁止增删移动）", true, m_config.lockDock, false, false},
+        {kGlobalCmdAutoStart, L"开机自动启动", true, m_config.autoStart, false, false},
+    };
+
+    ContextMenuItem taskbar;
+    taskbar.label = L"任务栏";
+    taskbar.id = -1;
+    taskbar.children = {
+        {kGlobalCmdTaskbarBase + 0, L"保留原生任务栏", true, mode == TaskbarMode::Keep, false, false},
+        {kGlobalCmdTaskbarBase + 1, L"避让工作区 (AppBar)", true, mode == TaskbarMode::AppBar, false, false},
+        {kGlobalCmdTaskbarBase + 2, L"隐藏（退出自动恢复）", true, mode == TaskbarMode::Hide, false, false},
+    };
+
+    std::vector<ContextMenuItem> menu = {
+        {kGlobalCmdAddItem, L"+ 添加应用或文件到 Dock…", !m_config.lockDock, false, false, false},
+        ContextMenuItem::Separator(),
+        std::move(appearance),
+        std::move(behavior),
+        std::move(taskbar),
         {kGlobalCmdRecordHotkey,
          L"呼出快捷键：" + HotkeyName(m_config.hotkeyModifiers, m_config.hotkeyKey) + L"（点击修改）", true,
          false, false, false},
-        {kGlobalCmdLockDock, L"锁定 Dock（禁止增删移动）", true, m_config.lockDock, false, false},
-        {kGlobalCmdAutoStart, L"开机自动启动", true, m_config.autoStart, false, false},
-        ContextMenuItem::Separator(),
-        {kGlobalCmdTaskbarBase + 0, L"任务栏：保留原生任务栏", true, mode == TaskbarMode::Keep, false, false},
-        {kGlobalCmdTaskbarBase + 1, L"任务栏：避让工作区 (AppBar)", true, mode == TaskbarMode::AppBar, false,
-         false},
-        {kGlobalCmdTaskbarBase + 2, L"任务栏：隐藏（退出自动恢复）", true, mode == TaskbarMode::Hide, false,
-         false},
         ContextMenuItem::Separator(),
         {kGlobalCmdReload, L"重新加载配置", true, false, false, false},
         {kGlobalCmdReset, L"重置 Dock（恢复默认）", true, false, false, false},
         {kGlobalCmdExit, L"退出 MacDock Lite", true, false, true, false},
-    });
+    };
 
     m_contextMenu.Show(anchorScreenX, anchorScreenY, menu, m_theme, m_dpiScale, [this](int id) {
         if (id == kGlobalCmdAddItem) {
@@ -2001,6 +2073,12 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 // 快捷键呼出 Dock：激活展示并开始倒计时。
                 m_hotkeyRevealActive = true;
                 m_hotkeyRevealTimer = m_config.hotkeyShowSeconds;
+                // 同时唤出被「智能隐藏」收起的 Dock（非自动隐藏模式下也生效）。
+                if (m_occludedHide || m_fullscreenActive) {
+                    m_revealActive = true;
+                    m_revealPending = false;
+                    m_revealHoldSec = 0.0f;
+                }
                 Wake();
                 return 0;
             }
@@ -2092,8 +2170,9 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 const float dy = m_pointerDipY - m_rightStartDipY;
                 if (!m_dockDragging && dx * dx + dy * dy >= 36.0f) {
                     m_dockDragging = true;
-                    m_dockDragStartDipX = m_rightStartDipX;
-                    m_dockDragStartDipY = m_rightStartDipY;
+                    // 以「进入拖动时的鼠标位置」为基准，避免越过阈值瞬间 Dock 跳变 6px。
+                    m_dockDragStartDipX = m_pointerDipX;
+                    m_dockDragStartDipY = m_pointerDipY;
                     m_dockDragStartOffset = m_config.dockOffsetX;
                     m_dockDragStartOffsetY = m_config.dockOffsetY;
                 }

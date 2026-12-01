@@ -72,6 +72,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace wuc = winrt::Windows::UI::Composition;

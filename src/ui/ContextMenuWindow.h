@@ -16,6 +16,7 @@ struct ContextMenuItem {
     bool checked = false;
     bool destructive = false;  // 如「强制退出」，悬停高亮采用 macOS 警示红
     bool separator = false;
+    std::vector<ContextMenuItem> children;  // 非空表示父项，悬停展开二级菜单
 
     static ContextMenuItem Separator() {
         ContextMenuItem it;
@@ -35,7 +36,7 @@ public:
     ContextMenuWindow& operator=(const ContextMenuWindow&) = delete;
     ~ContextMenuWindow();
 
-    void Initialize(HINSTANCE hInst, CompositionHost& host, GraphicsDevice& gfx);
+    void Initialize(HINSTANCE hInst, CompositionHost& host, GraphicsDevice& gfx, bool noActivate = false);
     void Show(int anchorScreenX, int anchorScreenY, const std::vector<ContextMenuItem>& items,
               const Theme& theme, float dpiScale, SelectCallback onSelect);
     void Hide();
@@ -55,6 +56,8 @@ private:
     void RedrawContent();
     int HitTestItem(float dipX, float dipY) const;
     void ActivateItem(int index);
+    void OpenSubmenu(int index);   // 悬停父项时在右侧展开二级菜单
+    void CloseSubmenu();           // 关闭子菜单
 
     HINSTANCE m_hInst = nullptr;
     CompositionHost* m_host = nullptr;
@@ -88,4 +91,8 @@ private:
     std::vector<ItemRect> m_itemRects;
     int m_hoverIndex = -1;
     SelectCallback m_onSelect;
+
+    // 二级子菜单（复用同一窗口类，独立实例）
+    std::unique_ptr<ContextMenuWindow> m_submenu;
+    int m_openSubmenuIndex = -1;  // 当前展开子菜单的父项索引
 };

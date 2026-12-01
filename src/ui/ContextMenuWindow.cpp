@@ -28,7 +28,8 @@ ContextMenuWindow::~ContextMenuWindow() {
     if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
-void ContextMenuWindow::Initialize(HINSTANCE hInst, CompositionHost& host, GraphicsDevice& gfx) {
+void ContextMenuWindow::Initialize(HINSTANCE hInst, CompositionHost& host, GraphicsDevice& gfx,
+                                    bool noActivate) {
     m_hInst = hInst;
     m_host = &host;
     m_gfx = &gfx;
@@ -41,8 +42,10 @@ void ContextMenuWindow::Initialize(HINSTANCE hInst, CompositionHost& host, Graph
     wc.lpszClassName = kMenuClass;
     RegisterClassExW(&wc);
 
-    m_hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kMenuClass,
-                             L"MacDockMenu", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, hInst, this);
+    const DWORD exStyle = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST |
+                          (noActivate ? WS_EX_NOACTIVATE : 0);
+    m_hwnd = CreateWindowExW(exStyle, kMenuClass, L"MacDockMenu", WS_POPUP, 0, 0, 100, 100, nullptr,
+                             nullptr, hInst, this);
     if (!m_hwnd) winrt::throw_last_error();
 
     const BOOL enableBackdrop = TRUE;
@@ -209,9 +212,15 @@ void ContextMenuWindow::Show(int anchorScreenX, int anchorScreenY,
 }
 
 void ContextMenuWindow::Hide() {
-    if (!m_visible) return;
+    if (!m_visible) {
+        // 即使主菜单已隐藏，也要确保子菜单关闭（避免悬停遗留）。
+        if (m_submenu && m_submenu->IsVisible()) m_submenu->Hide();
+        m_openSubmenuIndex = -1;
+        return;
+    }
     m_visible = false;
     m_hoverIndex = -1;
+    CloseSubmenu();
     ShowWindow(m_hwnd, SW_HIDE);
 }
 
@@ -341,8 +350,10 @@ void ContextMenuWindow::RedrawContent() {
             }
 
             if (m_textFormat && !it.label.empty()) {
+                const bool hasSub = !it.children.empty();
+                const float arrowW = hasSub ? 18.0f * s : 0.0f;
                 const float textLeft = (kPadXDip + kCheckColDip + 4.0f) * s;
-                const float textW = std::max(10.0f, wPx - textLeft - 12.0f * s);
+                const float textW = std::max(10.0f, wPx - textLeft - arrowW - 6.0f * s);
                 winrt::com_ptr<IDWriteTextLayout> layout;
                 if (SUCCEEDED(m_gfx->DWriteFactory()->CreateTextLayout(
                         it.label.c_str(), static_cast<UINT32>(it.label.size()), m_textFormat.get(), textW,
@@ -350,6 +361,15 @@ void ContextMenuWindow::RedrawContent() {
                     layout) {
                     ctx->DrawTextLayout(D2D1::Point2F(textLeft, top - 0.5f * s), layout.get(), fg,
                                         D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                }
+                // 父项右侧绘制向右箭头 ▸
+                if (hasSub) {
+                    const float ax = wPx - kPadXDip * s - 10.0f * s;
+                    const float ay = (top + bottom) * 0.5f;
+                    ctx->DrawLine(D2D1::Point2F(ax, ay - 4.0f * s), D2D1::Point2F(ax + 4.0f * s, ay),
+                                  fg, 1.5f * s);
+                    ctx->DrawLine(D2D1::Point2F(ax + 4.0f * s, ay), D2D1::Point2F(ax, ay + 4.0f * s),
+                                  fg, 1.5f * s);
                 }
             }
         }
@@ -371,10 +391,52 @@ int ContextMenuWindow::HitTestItem(float dipX, float dipY) const {
 void ContextMenuWindow::ActivateItem(int index) {
     if (index < 0 || static_cast<size_t>(index) >= m_items.size()) return;
     if (m_items[index].separator || !m_items[index].enabled) return;
+    if (!m_items[index].children.empty()) {
+        // 父项：点击等同于展开子菜单（悬停已展开，这里兜底）。
+        OpenSubmenu(index);
+        return;
+    }
     const int id = m_items[index].id;
     auto cb = std::move(m_onSelect);
     Hide();
     if (cb) cb(id);
+}
+
+void ContextMenuWindow::OpenSubmenu(int index) {
+    if (index < 0 || static_cast<size_t>(index) >= m_items.size()) return;
+    const auto& parent = m_items[index];
+    if (parent.children.empty()) return;
+
+    if (!m_submenu) {
+        m_submenu = std::make_unique<ContextMenuWindow>();
+        if (m_hInst && m_host && m_gfx) {
+            m_submenu->Initialize(m_hInst, *m_host, *m_gfx, /*noActivate=*/true);
+        }
+    }
+    if (!m_submenu) return;
+
+    // 锚点：父项右侧、垂直居中对齐。
+    const float rowTop = m_itemRects[index].topDip;
+    const float rowBottom = m_itemRects[index].bottomDip;
+    const float padPx = std::round(m_shadowPadDip * m_dpiScale);
+
+    RECT rc{};
+    GetWindowRect(m_hwnd, &rc);
+    const int anchorX = rc.right - static_cast<int>(padPx);
+    const int anchorY = rc.top + static_cast<int>(padPx) +
+                        static_cast<int>(std::round((rowTop + rowBottom) * 0.5f * m_dpiScale));
+
+    m_openSubmenuIndex = index;
+    // 子菜单项被选中后，同时关闭主菜单（级联）。
+    m_submenu->Show(anchorX, anchorY, parent.children, m_theme, m_dpiScale, [this](int id) {
+        Hide();
+        if (m_onSelect) m_onSelect(id);
+    });
+}
+
+void ContextMenuWindow::CloseSubmenu() {
+    if (m_submenu) m_submenu->Hide();
+    m_openSubmenuIndex = -1;
 }
 
 LRESULT CALLBACK ContextMenuWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -393,7 +455,10 @@ LRESULT ContextMenuWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
     switch (msg) {
         case WM_ACTIVATE:
             if (LOWORD(wParam) == WA_INACTIVE) {
-                Hide();
+                // 若焦点转移到子菜单窗口，则不隐藏主菜单。
+                HWND fg = GetForegroundWindow();
+                const bool focusOnSubmenu = m_submenu && fg == m_submenu->m_hwnd;
+                if (!focusOnSubmenu) Hide();
             }
             return 0;
 
@@ -406,6 +471,13 @@ LRESULT ContextMenuWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             if (hit != m_hoverIndex) {
                 m_hoverIndex = hit;
                 RedrawContent();
+            }
+            // 悬停父项展开子菜单；移到其它项则关闭。
+            if (hit >= 0 && static_cast<size_t>(hit) < m_items.size() &&
+                !m_items[hit].children.empty() && m_items[hit].enabled) {
+                if (m_openSubmenuIndex != hit) OpenSubmenu(hit);
+            } else if (m_openSubmenuIndex >= 0 && hit != m_openSubmenuIndex) {
+                CloseSubmenu();
             }
             return 0;
         }
