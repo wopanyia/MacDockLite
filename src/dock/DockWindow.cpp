@@ -88,6 +88,7 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
     m_config = config;
     m_onWake = std::move(onWake);
     m_theme = Theme::Detect();
+    LOG(L"[Create] enter");
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -111,25 +112,33 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
         WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, kInputClass,
         L"MacDock Lite Input", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, hInst, this);
     if (!m_inputHwnd) winrt::throw_last_error();
+    LOG(L"[Create] windows created");
 
     const BOOL enableHostBackdrop = TRUE;
     DwmSetWindowAttribute(m_renderHwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &enableHostBackdrop,
                           sizeof(enableHostBackdrop));
 
     UpdateMonitorMetrics();
+    LOG(L"[Create] monitor metrics: win=(%d,%d) %dx%d dpi=%.2f containerDip=%.1fx%.1f", m_windowLeftPx,
+        m_windowTopPx, m_windowWidthPx, m_windowHeightPx, m_dpiScale, m_containerDipW, m_containerDipH);
 
     m_gfx.Create();
     m_comp.Initialize(m_renderHwnd, m_gfx);
+    LOG(L"[Create] comp initialized");
 
     const auto& c = m_comp.GetCompositor();
     m_dockStage = c.CreateContainerVisual();
     m_plate.Initialize(m_comp);
+    LOG(L"[Create] plate initialized");
     m_itemsLayer = c.CreateContainerVisual();
     m_dragLayer = c.CreateContainerVisual();
     m_effects.Initialize(m_comp, m_dpiScale, m_theme);
     m_effects.SetIndicatorStyle(m_config.indicatorStyle);
+    LOG(L"[Create] effects initialized");
     m_tooltip.Initialize(m_comp, m_gfx, m_plate.HostBackdrop(), m_plate.BackdropSupported());
+    LOG(L"[Create] tooltip initialized");
     m_contextMenu.Initialize(hInst, m_comp, m_gfx);
+    LOG(L"[Create] contextMenu initialized");
 
     m_dockStage.Children().InsertAtTop(m_plate.Root());
     m_dockStage.Children().InsertAtTop(m_itemsLayer);
@@ -138,23 +147,33 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
     m_comp.Root().Children().InsertAtTop(m_dockStage);
     m_comp.Root().Children().InsertAtTop(m_effects.Root());
     m_comp.Root().Children().InsertAtTop(m_tooltip.Root());
+    LOG(L"[Create] visual tree attached");
 
     m_taskbar.Initialize(hInst, m_inputHwnd);
+    LOG(L"[Create] taskbar initialized");
     m_recycleBin.Register(m_renderHwnd, kRecycleMessage);
+    LOG(L"[Create] recycleBin registered");
     RegisterExternalDropTarget();
+    LOG(L"[Create] drop target registered");
 
     ShowWindow(m_renderHwnd, SW_SHOWNOACTIVATE);
     ShowWindow(m_inputHwnd, SW_SHOWNOACTIVATE);
     SetWindowPos(m_inputHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    LOG(L"[Create] windows shown");
 
     RebuildVisuals();
+    LOG(L"[Create] visuals rebuilt: items=%zu plate=(%.1f,%.1f %.1fx%.1f)", m_items.size(), m_layout.plateX,
+        m_layout.plateY, m_layout.plateWidth, m_layout.plateHeight);
     ApplyTaskbarMode();
+    LOG(L"[Create] taskbar mode applied");
 
     m_windowTracker.Start(m_renderHwnd, kWindowEventMessage);
     SyncRunningApps();
+    LOG(L"[Create] window tracker started, items=%zu", m_items.size());
 
     SetTimer(m_renderHwnd, kTimerOcclusion, 260, nullptr);
     CreateTrayIcon();
+    LOG(L"[Create] done");
     Wake();
 }
 
@@ -1619,6 +1638,7 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             if (wParam) m_taskbar.RestoreAll();
             return 0;
         case WM_DESTROY:
+            LOG(L"[Render] WM_DESTROY received");
             KillTimer(hwnd, kTimerWindowSync);
             KillTimer(hwnd, kTimerOcclusion);
             m_windowTracker.Stop();
