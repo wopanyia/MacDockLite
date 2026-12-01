@@ -51,6 +51,11 @@ constexpr int kGlobalCmdExit = 2041;
 constexpr int kGlobalCmdLockDock = 2050;
 constexpr int kGlobalCmdAutoStart = 2051;
 constexpr int kGlobalCmdReset = 2052;
+constexpr int kGlobalCmdAutoHideDock = 2053;
+constexpr int kGlobalCmdRecordHotkey = 2054;
+constexpr int kGlobalCmdToggleHotkey = 2055;
+
+constexpr int kHotkeyIdBase = 1;
 
 constexpr const wchar_t* kThemeIds[] = {L"sequoia_glass", L"obsidian_noir", L"pearl_frost", L"aurora_neon",
                                         L"minimal_float"};
@@ -78,6 +83,42 @@ bool IsExistingDirectoryPath(const std::wstring& target) {
     return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
+// 将虚拟键码转为可读名称（用于快捷键显示）。
+std::wstring VkName(unsigned int key) {
+    switch (key) {
+        case VK_SPACE: return L"空格";
+        case VK_RETURN: return L"回车";
+        case VK_TAB: return L"Tab";
+        case VK_ESCAPE: return L"Esc";
+        case VK_BACK: return L"退格";
+        case VK_DELETE: return L"Delete";
+        case VK_LEFT: return L"←";
+        case VK_RIGHT: return L"→";
+        case VK_UP: return L"↑";
+        case VK_DOWN: return L"↓";
+        case VK_HOME: return L"Home";
+        case VK_END: return L"End";
+        case VK_PRIOR: return L"PgUp";
+        case VK_NEXT: return L"PgDn";
+        case VK_INSERT: return L"Insert";
+        default: break;
+    }
+    if (key >= 'A' && key <= 'Z') return std::wstring(1, static_cast<wchar_t>(key));
+    if (key >= '0' && key <= '9') return std::wstring(1, static_cast<wchar_t>(key));
+    if (key >= VK_F1 && key <= VK_F24) return L"F" + std::to_wstring(key - VK_F1 + 1);
+    return L"键" + std::to_wstring(key);
+}
+
+std::wstring HotkeyName(unsigned int modifiers, unsigned int key) {
+    std::wstring s;
+    if (modifiers & MOD_CONTROL) s += L"Ctrl+";
+    if (modifiers & MOD_ALT) s += L"Alt+";
+    if (modifiers & MOD_SHIFT) s += L"Shift+";
+    if (modifiers & MOD_WIN) s += L"Win+";
+    s += VkName(key);
+    return s;
+}
+
 }  // namespace
 
 DockWindow::~DockWindow() {
@@ -86,6 +127,7 @@ DockWindow::~DockWindow() {
     m_taskbar.RestoreAll();
     RevokeExternalDropTarget();
     RemoveTrayIcon();
+    UnregisterHotKey();
     if (m_inputHwnd) DestroyWindow(m_inputHwnd);
     if (m_renderHwnd) DestroyWindow(m_renderHwnd);
 }
@@ -181,6 +223,7 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
 
     SetTimer(m_renderHwnd, kTimerOcclusion, 260, nullptr);
     CreateTrayIcon();
+    RegisterHotKey();
     LOG(L"[Create] done");
     Wake();
 }
@@ -196,6 +239,7 @@ void DockWindow::ReloadConfig(const DockConfig& config) {
     ApplyTaskbarMode();
     SyncRunningApps();
     CheckOcclusion();
+    RegisterHotKey();
     Wake();
 }
 
@@ -722,6 +766,13 @@ bool DockWindow::IsFixedKind(DockSlotKind kind) {
            kind == DockSlotKind::ShowDesktop || kind == DockSlotKind::Trash;
 }
 
+// 是否可拖动（含运行中未固定的 Recent 应用——拖动即固定）。
+static bool IsDraggableKind(DockSlotKind kind) {
+    return kind == DockSlotKind::Pinned || kind == DockSlotKind::Settings ||
+           kind == DockSlotKind::ShowDesktop || kind == DockSlotKind::Trash ||
+           kind == DockSlotKind::Recent;
+}
+
 size_t DockWindow::FixedCount() const {
     size_t cnt = 0;
     for (size_t i = 0; i < m_items.size(); ++i) {
@@ -740,7 +791,7 @@ int DockWindow::FindTrashIndex() const {
 
 void DockWindow::BeginDragFrom(size_t index, float dipX, float dipY) {
     if (m_config.lockDock) return;
-    if (index >= m_items.size() || !IsFixedKind(m_items[index]->kind)) return;
+    if (index >= m_items.size() || !IsDraggableKind(m_items[index]->kind)) return;
     if (index >= m_layout.items.size()) return;
 
     m_tooltip.HideImmediately();
@@ -784,7 +835,7 @@ void DockWindow::UpdateDrag(float dipX, float dipY) {
 
     const DockOrientation ori = DockLayout::ParseOrientation(m_config.dockPosition);
     const bool vertical = (ori != DockOrientation::Bottom);
-    // 仅固定应用（Pinned）允许拖离 Dock 移除；设置/桌面/回收站为常驻项，不可移除。
+    // 仅固定应用（Pinned）允许拖离 Dock 移除；设置/桌面/回收站/运行项不可移除。
     const bool removable = (m_draggedItem->kind == DockSlotKind::Pinned);
     bool detach = false;
     if (ori == DockOrientation::Bottom) {
@@ -827,14 +878,29 @@ void DockWindow::FinishDrag(bool commit) {
         EnsureSeparator();
         SyncRunningApps();
     } else {
+        const bool wasRecent = (m_draggedItem->kind == DockSlotKind::Recent);
+        // Recent 项拖动：提交时固定到「固定区」（0..FixedCount）；取消时回到原槽位（运行区）。
         const int minSlot = 0;
         const int maxSlot = static_cast<int>(FixedCount());
-        const int dst = commit ? std::clamp(m_insertGapSlot, minSlot, maxSlot)
-                               : std::clamp(m_dragOriginalSlot, minSlot, maxSlot);
+        int dst;
+        if (commit) {
+            dst = std::clamp(m_insertGapSlot, minSlot, maxSlot);
+        } else {
+            dst = wasRecent ? m_dragOriginalSlot
+                            : std::clamp(m_dragOriginalSlot, minSlot, maxSlot);
+        }
 
         m_dragLayer.Children().Remove(m_draggedItem->visual);
         m_itemsLayer.Children().InsertAtTop(m_draggedItem->visual);
         m_itemsLayer.Children().InsertAtTop(m_draggedItem->indicatorVisual);
+
+        // 拖动的运行中未固定应用：落位后转为固定（保留在 Dock）。
+        if (wasRecent && commit) {
+            m_draggedItem->kind = DockSlotKind::Pinned;
+            m_draggedItem->recentKey.clear();
+            m_draggedItem->identity = AppResolver::ResolveConfigTarget(m_draggedItem->config.target,
+                                                                        m_draggedItem->config.name);
+        }
 
         const bool vertical = (DockLayout::ParseOrientation(m_config.dockPosition) != DockOrientation::Bottom);
         m_draggedItem->prevLayoutX =
@@ -847,7 +913,8 @@ void DockWindow::FinishDrag(bool commit) {
 
         m_items.insert(m_items.begin() + dst, std::move(m_draggedItem));
         m_layoutStructureChanged = true;
-        if (commit && dst != m_dragOriginalSlot) SyncPinnedToConfig();
+        if (commit && (dst != m_dragOriginalSlot || wasRecent)) SyncPinnedToConfig();
+        if (commit) { EnsureSeparator(); SyncRunningApps(); }
     }
 
     m_dragPhase = DragPhase::None;
@@ -1170,6 +1237,57 @@ void DockWindow::ToggleAutoStart() {
     m_config.Save();
 }
 
+void DockWindow::ToggleAutoHideDock() {
+    m_config.autoHideDock = !m_config.autoHideDock;
+    m_config.Save();
+    if (!m_config.autoHideDock) {
+        m_hotkeyRevealActive = false;
+        m_hotkeyRevealTimer = 0.0f;
+    }
+    CheckOcclusion();
+    Wake();
+}
+
+void DockWindow::RegisterHotKey() {
+    if (!m_renderHwnd) return;
+    if (!m_config.hotkeyEnabled) return;
+    UnregisterHotKey();
+    const UINT mods = m_config.hotkeyModifiers | MOD_NOREPEAT;
+    if (::RegisterHotKey(m_renderHwnd, kHotkeyIdBase, mods, m_config.hotkeyKey)) {
+        m_hotkeyRegistered = true;
+        LOG(L"Global hotkey registered: mods=0x%X key=0x%X", m_config.hotkeyModifiers, m_config.hotkeyKey);
+    } else {
+        LOG(L"RegisterHotKey failed (err=%d)", GetLastError());
+    }
+}
+
+void DockWindow::UnregisterHotKey() {
+    if (m_hotkeyRegistered) {
+        ::UnregisterHotKey(m_renderHwnd, kHotkeyIdBase);
+        m_hotkeyRegistered = false;
+    }
+}
+
+void DockWindow::BeginHotkeyRecord() {
+    m_recordingHotkey = true;
+    // 提示用户按下新组合键。
+    const float cx = m_containerDipW * 0.5f;
+    const float ty = (m_layout.orientation == DockOrientation::Bottom) ? m_layout.plateY : 0.0f;
+    m_tooltip.SetTarget(true, L"请按下新的快捷键组合（如 Ctrl+Alt+X）…", cx, ty, m_containerDipW, 0.0f);
+    Wake();
+}
+
+void DockWindow::ApplyHotkeyRecord(unsigned int modifiers, unsigned int key) {
+    m_recordingHotkey = false;
+    m_config.hotkeyModifiers = modifiers;
+    m_config.hotkeyKey = key;
+    m_config.hotkeyEnabled = true;
+    m_config.Save();
+    RegisterHotKey();
+    m_tooltip.HideImmediately();
+    Wake();
+}
+
 void DockWindow::ResetDock() {
     CancelDrag();
     m_contextMenu.Hide();
@@ -1183,6 +1301,7 @@ void DockWindow::ResetDock() {
     ApplyTaskbarMode();
     SyncRunningApps();
     CheckOcclusion();
+    RegisterHotKey();
     Wake();
 }
 
@@ -1315,6 +1434,11 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
         {kGlobalCmdMacIcons, L"macOS 原生图标美化", true, m_config.useMacSystemIcons, false, false},
         {kGlobalCmdFollowMouse, L"跟随鼠标切换屏幕", true, m_config.followMouseMonitor, false, false},
         {kGlobalCmdSmartHide, L"智能自动隐藏", true, m_config.smartHide, false, false},
+        {kGlobalCmdAutoHideDock, L"自动隐藏 Dock（触边/快捷键呼出）", true, m_config.autoHideDock, false, false},
+        {kGlobalCmdToggleHotkey, L"启用快捷键呼出 Dock", true, m_config.hotkeyEnabled, false, false},
+        {kGlobalCmdRecordHotkey,
+         L"呼出快捷键：" + HotkeyName(m_config.hotkeyModifiers, m_config.hotkeyKey) + L"（点击修改）", true,
+         false, false, false},
         {kGlobalCmdLockDock, L"锁定 Dock（禁止增删移动）", true, m_config.lockDock, false, false},
         {kGlobalCmdAutoStart, L"开机自动启动", true, m_config.autoStart, false, false},
         ContextMenuItem::Separator(),
@@ -1353,6 +1477,14 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
             m_config.Save();
         } else if (id == kGlobalCmdSmartHide) {
             ToggleSmartHide();
+        } else if (id == kGlobalCmdAutoHideDock) {
+            ToggleAutoHideDock();
+        } else if (id == kGlobalCmdToggleHotkey) {
+            m_config.hotkeyEnabled = !m_config.hotkeyEnabled;
+            m_config.Save();
+            RegisterHotKey();
+        } else if (id == kGlobalCmdRecordHotkey) {
+            BeginHotkeyRecord();
         } else if (id == kGlobalCmdLockDock) {
             ToggleLockDock();
         } else if (id == kGlobalCmdAutoStart) {
@@ -1410,36 +1542,100 @@ bool DockWindow::Step(float dt) {
     const DockOrientation ori = DockLayout::ParseOrientation(m_config.dockPosition);
     const bool vertical = (ori != DockOrientation::Bottom);
 
-    // 1. 智能隐藏 / 触边唤出状态机
-    const bool keepVisible = !m_occludedHide || m_revealActive || m_dragPhase == DragPhase::Active ||
-                             m_extDropActive || m_contextMenu.IsVisible();
+    // 快捷键录制：轮询检测用户按下的组合键（Dock 无焦点，故用 GetAsyncKeyState）。
+    if (m_recordingHotkey) {
+        unsigned int mods = 0;
+        if (GetAsyncKeyState(VK_CONTROL) & 0x8000) mods |= MOD_CONTROL;
+        if (GetAsyncKeyState(VK_MENU) & 0x8000) mods |= MOD_ALT;
+        if (GetAsyncKeyState(VK_SHIFT) & 0x8000) mods |= MOD_SHIFT;
+        if (GetAsyncKeyState(VK_LWIN) & 0x8000 || GetAsyncKeyState(VK_RWIN) & 0x8000) mods |= MOD_WIN;
 
-    if (m_occludedHide && !m_revealActive && m_revealPending) {
-        m_revealHoldSec += dt;
-        const float reqSec = std::max(0.0f, m_config.hideRevealDelayMs * 0.001f);
-        if (m_revealHoldSec >= reqSec) {
-            m_revealActive = true;
-            m_revealPending = false;
-            m_revealHoldSec = 0.0f;
-        } else {
-            animating = true;
+        unsigned int key = 0;
+        auto pressed = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+        if (pressed(VK_SPACE)) key = VK_SPACE;
+        else if (pressed(VK_RETURN)) key = VK_RETURN;
+        else if (pressed(VK_TAB)) key = VK_TAB;
+        else if (pressed(VK_BACK)) key = VK_BACK;
+        else if (pressed(VK_DELETE)) key = VK_DELETE;
+        else if (pressed(VK_HOME)) key = VK_HOME;
+        else if (pressed(VK_END)) key = VK_END;
+        else if (pressed(VK_PRIOR)) key = VK_PRIOR;
+        else if (pressed(VK_NEXT)) key = VK_NEXT;
+        else if (pressed(VK_LEFT)) key = VK_LEFT;
+        else if (pressed(VK_RIGHT)) key = VK_RIGHT;
+        else if (pressed(VK_UP)) key = VK_UP;
+        else if (pressed(VK_DOWN)) key = VK_DOWN;
+        else if (pressed(VK_ESCAPE)) { m_recordingHotkey = false; m_tooltip.HideImmediately(); Wake(); }
+        else {
+            for (int vk = 'A'; vk <= 'Z'; ++vk) { if (pressed(vk)) { key = vk; break; } }
+            if (!key) for (int vk = '0'; vk <= '9'; ++vk) { if (pressed(vk)) { key = vk; break; } }
+            if (!key) for (int vk = VK_F1; vk <= VK_F12; ++vk) { if (pressed(vk)) { key = vk; break; } }
+        }
+
+        if (key && key != VK_ESCAPE) {
+            // 字母/数字键需搭配至少一个修饰键，避免误触发；功能键（F1~F12、空格、方向键等）可单独使用。
+            const bool isCharKey = (key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9');
+            if (!isCharKey || mods != 0) {
+                ApplyHotkeyRecord(mods, key);
+                return animating;
+            }
         }
     }
 
-    if (m_occludedHide && m_revealActive && !m_pointerInside && m_dragPhase != DragPhase::Active &&
-        !m_extDropActive && !m_contextMenu.IsVisible()) {
-        m_hideCooldownSec += dt;
-        if (m_hideCooldownSec >= 0.32f) {
-            m_revealActive = false;
-            m_hideCooldownSec = 0.0f;
-        } else {
-            animating = true;
+    // 1. 隐藏 / 唤出状态机（智能隐藏遮挡 + 自动隐藏模式 + 快捷键呼出）
+    const bool interactiveBusy = m_dragPhase == DragPhase::Active || m_extDropActive || m_contextMenu.IsVisible();
+
+    // 自动隐藏模式：Dock 贴边收起，鼠标触边或快捷键唤出。
+    if (m_config.autoHideDock) {
+        // 快捷键呼出倒计时：鼠标停在 Dock 上时暂停计时（保持显示）。
+        if (m_hotkeyRevealActive) {
+            if (m_pointerInside) {
+                m_hotkeyRevealTimer = m_config.hotkeyShowSeconds;  // 悬停刷新
+            } else if (m_hotkeyRevealTimer > 0.0f) {
+                m_hotkeyRevealTimer -= dt;
+                if (m_hotkeyRevealTimer <= 0.0f) {
+                    m_hotkeyRevealActive = false;
+                    m_hotkeyRevealTimer = 0.0f;
+                } else {
+                    animating = true;
+                }
+            }
         }
+        // 触边唤出：鼠标贴近停靠边缘即显示（与智能隐藏触边逻辑一致）。
+        const bool edgeHover = m_pointerInside;
+        const bool wantShow = m_hotkeyRevealActive || edgeHover || interactiveBusy;
+        m_hideProgress.target = wantShow ? 0.0f : 1.0f;
     } else {
-        m_hideCooldownSec = 0.0f;
+        // 非自动隐藏：沿用智能隐藏 / 触边唤出状态机。
+        const bool keepVisible = !m_occludedHide || m_revealActive || interactiveBusy;
+
+        if (m_occludedHide && !m_revealActive && m_revealPending) {
+            m_revealHoldSec += dt;
+            const float reqSec = std::max(0.0f, m_config.hideRevealDelayMs * 0.001f);
+            if (m_revealHoldSec >= reqSec) {
+                m_revealActive = true;
+                m_revealPending = false;
+                m_revealHoldSec = 0.0f;
+            } else {
+                animating = true;
+            }
+        }
+
+        if (m_occludedHide && m_revealActive && !m_pointerInside && !interactiveBusy) {
+            m_hideCooldownSec += dt;
+            if (m_hideCooldownSec >= 0.32f) {
+                m_revealActive = false;
+                m_hideCooldownSec = 0.0f;
+            } else {
+                animating = true;
+            }
+        } else {
+            m_hideCooldownSec = 0.0f;
+        }
+
+        m_hideProgress.target = keepVisible ? 0.0f : 1.0f;
     }
 
-    m_hideProgress.target = keepVisible ? 0.0f : 1.0f;
     const SpringParams hideParams = SpringParams::FromResponse(0.24f, 0.90f);
     animating |= m_hideProgress.Step(dt, hideParams, 0.002f);
 
@@ -1763,6 +1959,15 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         case WM_SETTINGCHANGE:
             ApplyTheme(Theme::Detect());
             return 0;
+        case WM_HOTKEY:
+            if (wParam == kHotkeyIdBase) {
+                // 快捷键呼出 Dock：激活展示并开始倒计时。
+                m_hotkeyRevealActive = true;
+                m_hotkeyRevealTimer = m_config.hotkeyShowSeconds;
+                Wake();
+                return 0;
+            }
+            break;
         case kRecycleMessage:
             m_recycleBin.HandleNotify(wParam, lParam);
             return 0;
@@ -1836,7 +2041,7 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
             if (m_dragPhase == DragPhase::Pending && m_pressedIndex >= 0 &&
                 static_cast<size_t>(m_pressedIndex) < m_items.size() &&
-                IsFixedKind(m_items[m_pressedIndex]->kind)) {
+                IsDraggableKind(m_items[m_pressedIndex]->kind)) {
                 const float dx = m_pointerDipX - m_dragStartDipX;
                 const float dy = m_pointerDipY - m_dragStartDipY;
                 if (dx * dx + dy * dy >= 36.0f) {
@@ -1844,12 +2049,40 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 }
             } else if (m_dragPhase == DragPhase::Active) {
                 UpdateDrag(m_pointerDipX, m_pointerDipY);
+            } else if (m_rightButtonDown && !m_config.lockDock) {
+                // 右键按住并拖动：移动整个 Dock（超过阈值才进入拖动，避免与右键单击弹菜单冲突）。
+                const float dx = m_pointerDipX - m_rightStartDipX;
+                const float dy = m_pointerDipY - m_rightStartDipY;
+                if (!m_dockDragging && dx * dx + dy * dy >= 36.0f) {
+                    m_dockDragging = true;
+                    m_dockDragStartDipX = m_rightStartDipX;
+                    m_dockDragStartDipY = m_rightStartDipY;
+                    m_dockDragStartOffset = m_config.dockOffsetX;
+                    m_dockDragStartOffsetY = m_config.dockOffsetY;
+                }
+                if (m_dockDragging) {
+                    const DockOrientation ori = DockLayout::ParseOrientation(m_config.dockPosition);
+                    const bool vertical = (ori != DockOrientation::Bottom);
+                    const float deltaAxis = (vertical ? (m_pointerDipY - m_dockDragStartDipY)
+                                                      : (m_pointerDipX - m_dockDragStartDipX));
+                    float deltaPerp = 0.0f;
+                    if (ori == DockOrientation::Bottom) {
+                        deltaPerp = m_dockDragStartDipY - m_pointerDipY;
+                    } else if (ori == DockOrientation::Left) {
+                        deltaPerp = m_pointerDipX - m_dockDragStartDipX;
+                    } else {
+                        deltaPerp = m_dockDragStartDipX - m_pointerDipX;
+                    }
+                    m_config.dockOffsetX = m_dockDragStartOffset + deltaAxis;
+                    m_config.dockOffsetY = m_dockDragStartOffsetY + deltaPerp;
+                    Wake();
+                }
             } else if (m_dockDragging) {
+                // 左键空白区整栏拖动（保留原逻辑）
                 const DockOrientation ori = DockLayout::ParseOrientation(m_config.dockPosition);
                 const bool vertical = (ori != DockOrientation::Bottom);
                 const float deltaAxis = (vertical ? (m_pointerDipY - m_dockDragStartDipY)
                                                   : (m_pointerDipX - m_dockDragStartDipX));
-                // 副轴（远离停靠边缘方向）增量：底部=上移为正，左=右移为正，右=左移为正
                 float deltaPerp = 0.0f;
                 if (ori == DockOrientation::Bottom) {
                     deltaPerp = m_dockDragStartDipY - m_pointerDipY;
@@ -1991,9 +2224,11 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             if (m_dockDragging) {
                 m_dockDragging = false;
                 m_config.Save();
+                m_rightButtonDown = false;
                 Wake();
                 return 0;
             }
+            m_rightButtonDown = false;
             if (m_dragPhase == DragPhase::Active) {
                 CancelDrag();
                 Wake();
@@ -2003,8 +2238,34 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             }
             return 0;
 
-        case WM_RBUTTONUP:
-            if (m_dragPhase == DragPhase::None) {
+        case WM_RBUTTONDOWN: {
+            m_contextMenu.Hide();
+            SetCapture(hwnd);
+            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            ClientToScreen(hwnd, &pt);
+            m_rightButtonDown = true;
+            m_rightStartDipX = static_cast<float>(pt.x - m_windowLeftPx) / m_dpiScale;
+            m_rightStartDipY = static_cast<float>(pt.y - m_windowTopPx) / m_dpiScale;
+            Wake();
+            return 0;
+        }
+
+        case WM_RBUTTONUP: {
+            const bool wasDraggingDock = m_dockDragging;
+            const bool wasRightDown = m_rightButtonDown;
+            m_rightButtonDown = false;
+            m_releasingCapture = true;
+            if (GetCapture() == hwnd) ReleaseCapture();
+            m_releasingCapture = false;
+
+            if (wasDraggingDock) {
+                m_dockDragging = false;
+                m_config.Save();
+                Wake();
+                return 0;
+            }
+
+            if (wasRightDown && m_dragPhase == DragPhase::None) {
                 POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                 ClientToScreen(hwnd, &pt);
                 const float dipX = static_cast<float>(pt.x - m_windowLeftPx) / m_dpiScale;
@@ -2021,6 +2282,7 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 }
             }
             return 0;
+        }
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }

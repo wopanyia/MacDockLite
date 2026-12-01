@@ -135,7 +135,14 @@ private:
     void ToggleLockDock();
     void ToggleDesktopIcons();
     void ToggleAutoStart();
+    void ToggleAutoHideDock();
     void ResetDock();
+
+    // 全局热键呼出
+    void RegisterHotKey();
+    void UnregisterHotKey();
+    void BeginHotkeyRecord();
+    void ApplyHotkeyRecord(unsigned int modifiers, unsigned int key);
 
     void CreateTrayIcon();
     void RemoveTrayIcon();
@@ -211,12 +218,15 @@ private:
     bool m_extDropActive = false;
     bool m_extDropOverTrash = false;
 
-    // 整栏拖动状态（长按 Dock 空白处拖动整个底托）
+    // 整栏拖动状态（长按 Dock 空白处拖动整个底托，或右键拖动）
     bool m_dockDragging = false;
     float m_dockDragStartDipX = 0.0f;
     float m_dockDragStartDipY = 0.0f;
     float m_dockDragStartOffset = 0.0f;
     float m_dockDragStartOffsetY = 0.0f;
+    bool m_rightButtonDown = false;      // 右键按下（区分单击弹菜单 vs 拖动整栏）
+    float m_rightStartDipX = 0.0f;
+    float m_rightStartDipY = 0.0f;
 
     // 智能隐藏 / 全屏避让状态
     bool m_occludedHide = false;
@@ -226,4 +236,10 @@ private:
     float m_revealHoldSec = 0.0f;
     float m_hideCooldownSec = 0.0f;
     Spring m_hideProgress{0.0f, 0.0f, 0.0f};
+
+    // 自动隐藏 + 快捷键呼出状态
+    bool m_hotkeyRegistered = false;
+    bool m_hotkeyRevealActive = false;  // 快捷键呼出后处于展示状态
+    float m_hotkeyRevealTimer = 0.0f;   // 呼出剩余时长（秒），鼠标停在 Dock 上时暂停
+    bool m_recordingHotkey = false;     // 正在录制快捷键
 };

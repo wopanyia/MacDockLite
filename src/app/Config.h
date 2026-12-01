@@ -57,6 +57,15 @@ struct DockConfig {
     bool lockDock = false;            // 锁定 Dock：禁止添加/删除/移动图标
     bool hideDesktopIcons = false;    // 桌面图标是否已隐藏（由桌面按钮切换）
     bool autoStart = false;           // 开机自动启动
+    bool autoHideDock = false;        // 自动隐藏 Dock：平时贴边收起，触边/快捷键呼出
+
+    // ---- 全局快捷键呼出 ----
+    // 组合键：modifiers 用 RegisterHotKey 的 MOD_* 位（MOD_ALT=0x1, MOD_CONTROL=0x2, MOD_SHIFT=0x4, MOD_WIN=0x8），
+    // key 为虚拟键码（VK_SPACE 等）。默认 Alt+空格。
+    unsigned int hotkeyModifiers = 0x1;   // MOD_ALT
+    unsigned int hotkeyKey = VK_SPACE;    // 空格
+    bool hotkeyEnabled = true;            // 是否启用快捷键呼出
+    float hotkeyShowSeconds = 5.0f;       // 呼出后停留时长（秒），鼠标移开后计时消失
 
     std::vector<DockItemConfig> pinned;
 

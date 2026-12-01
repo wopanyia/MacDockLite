@@ -157,6 +157,14 @@ DockConfig DockConfig::LoadOrCreateDefault() {
     cfg.lockDock = ReadBoolOr(root, L"lockDock", cfg.lockDock);
     cfg.hideDesktopIcons = ReadBoolOr(root, L"hideDesktopIcons", cfg.hideDesktopIcons);
     cfg.autoStart = ReadBoolOr(root, L"autoStart", cfg.autoStart);
+    cfg.autoHideDock = ReadBoolOr(root, L"autoHideDock", cfg.autoHideDock);
+
+    cfg.hotkeyModifiers = static_cast<unsigned int>(
+        ReadFloatOr(root, L"hotkeyModifiers", static_cast<float>(cfg.hotkeyModifiers), 0.0f, 0xFFFF));
+    cfg.hotkeyKey = static_cast<unsigned int>(
+        ReadFloatOr(root, L"hotkeyKey", static_cast<float>(cfg.hotkeyKey), 0.0f, 0xFF));
+    cfg.hotkeyEnabled = ReadBoolOr(root, L"hotkeyEnabled", cfg.hotkeyEnabled);
+    cfg.hotkeyShowSeconds = ReadFloatOr(root, L"hotkeyShowSeconds", cfg.hotkeyShowSeconds, 1.0f, 60.0f);
 
     if (root.HasKey(L"pinned")) {
         const auto val = root.Lookup(L"pinned");
@@ -236,6 +244,12 @@ bool DockConfig::Save() const {
     root.Insert(L"lockDock", JsonValue::CreateBooleanValue(lockDock));
     root.Insert(L"hideDesktopIcons", JsonValue::CreateBooleanValue(hideDesktopIcons));
     root.Insert(L"autoStart", JsonValue::CreateBooleanValue(autoStart));
+    root.Insert(L"autoHideDock", JsonValue::CreateBooleanValue(autoHideDock));
+
+    root.Insert(L"hotkeyModifiers", JsonValue::CreateNumberValue(hotkeyModifiers));
+    root.Insert(L"hotkeyKey", JsonValue::CreateNumberValue(hotkeyKey));
+    root.Insert(L"hotkeyEnabled", JsonValue::CreateBooleanValue(hotkeyEnabled));
+    root.Insert(L"hotkeyShowSeconds", JsonValue::CreateNumberValue(hotkeyShowSeconds));
 
     JsonArray arr;
     for (const auto& p : pinned) {
