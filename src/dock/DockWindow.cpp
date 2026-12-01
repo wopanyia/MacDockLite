@@ -151,6 +151,7 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
 
     m_taskbar.Initialize(hInst, m_inputHwnd);
     LOG(L"[Create] taskbar initialized");
+    LOG(L"[Create] recycleBin registering...");
     m_recycleBin.Register(m_renderHwnd, kRecycleMessage);
     LOG(L"[Create] recycleBin registered");
     RegisterExternalDropTarget();
