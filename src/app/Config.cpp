@@ -53,7 +53,7 @@ DockConfig CreateDefaultConfig() {
     AppendIfValid(cfg.pinned, L"终端", L"%LOCALAPPDATA%\\Microsoft\\WindowsApps\\wt.exe");
     AppendIfValid(cfg.pinned, L"备忘录 (记事本)", L"%WINDIR%\\System32\\notepad.exe");
     AppendIfValid(cfg.pinned, L"计算器", L"shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
-    AppendIfValid(cfg.pinned, L"系统设置", L"ms-settings:");
+    // 系统设置不再作为固定项：Dock 已提供常驻「设置」按钮打开自身设置。
 
     if (cfg.pinned.empty()) {
         cfg.pinned.push_back({L"访达 (资源管理器)", L"%WINDIR%\\explorer.exe", L"", L""});
