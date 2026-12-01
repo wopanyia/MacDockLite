@@ -141,6 +141,7 @@ DockConfig DockConfig::LoadOrCreateDefault() {
         cfg.dockPosition = L"bottom";
     }
     cfg.dockOffsetX = ReadFloatOr(root, L"dockOffsetX", cfg.dockOffsetX, -2000.0f, 2000.0f);
+    cfg.dockOffsetY = ReadFloatOr(root, L"dockOffsetY", cfg.dockOffsetY, -2000.0f, 2000.0f);
     cfg.followMouseMonitor = ReadBoolOr(root, L"followMouseMonitor", cfg.followMouseMonitor);
     cfg.taskbarMode = ReadStringOr(root, L"taskbarMode", cfg.taskbarMode);
     if (cfg.taskbarMode != L"keep" && cfg.taskbarMode != L"hide" && cfg.taskbarMode != L"appbar") {
@@ -176,6 +177,19 @@ DockConfig DockConfig::LoadOrCreateDefault() {
     }
 
     if (cfg.pinned.empty()) cfg.pinned = CreateDefaultConfig().pinned;
+
+    // 固定图标顺序（可选的 slotOrder 数组）
+    if (root.HasKey(L"slotOrder")) {
+        const auto val = root.Lookup(L"slotOrder");
+        if (val.ValueType() == JsonValueType::Array) {
+            for (const auto& elem : val.GetArray()) {
+                if (elem.ValueType() == JsonValueType::String) {
+                    cfg.slotOrder.push_back(std::wstring(elem.GetString()));
+                }
+            }
+        }
+    }
+
     return cfg;
 }
 
@@ -209,6 +223,7 @@ bool DockConfig::Save() const {
 
     root.Insert(L"dockPosition", JsonValue::CreateStringValue(dockPosition));
     root.Insert(L"dockOffsetX", JsonValue::CreateNumberValue(dockOffsetX));
+    root.Insert(L"dockOffsetY", JsonValue::CreateNumberValue(dockOffsetY));
     root.Insert(L"followMouseMonitor", JsonValue::CreateBooleanValue(followMouseMonitor));
     root.Insert(L"taskbarMode", JsonValue::CreateStringValue(taskbarMode));
 
@@ -232,6 +247,10 @@ bool DockConfig::Save() const {
         arr.Append(item);
     }
     root.Insert(L"pinned", arr);
+
+    JsonArray orderArr;
+    for (const auto& s : slotOrder) orderArr.Append(JsonValue::CreateStringValue(s));
+    root.Insert(L"slotOrder", orderArr);
 
     const std::string utf8 = Str::ToUtf8(root.Stringify());
     std::ofstream ofs(std::filesystem::path(path), std::ios::binary | std::ios::trunc);

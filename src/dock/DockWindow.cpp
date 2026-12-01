@@ -347,28 +347,29 @@ std::unique_ptr<DockWindow::ItemEntry> DockWindow::CreateSeparatorEntry() {
 }
 
 void DockWindow::EnsureSeparator() {
-    bool hasLeft = false;
-    bool hasRight = false;
+    bool hasFixed = false;
+    bool hasRecent = false;
     int sepIdx = -1;
-    size_t firstRightIdx = m_items.size();
+    size_t firstRecentIdx = m_items.size();
 
     for (size_t i = 0; i < m_items.size(); ++i) {
         const auto k = m_items[i]->kind;
-        if (k == DockSlotKind::Pinned) {
-            hasLeft = true;
+        if (IsFixedKind(k)) {
+            hasFixed = true;
         } else if (k == DockSlotKind::Separator) {
             sepIdx = static_cast<int>(i);
         } else {
-            hasRight = true;
-            if (firstRightIdx == m_items.size()) firstRightIdx = i;
+            // Recent 等动态项
+            hasRecent = true;
+            if (firstRecentIdx == m_items.size()) firstRecentIdx = i;
         }
     }
 
-    const bool needSep = hasLeft && hasRight;
+    const bool needSep = hasFixed && hasRecent;
     if (needSep && sepIdx < 0) {
         auto sep = CreateSeparatorEntry();
         m_itemsLayer.Children().InsertAtTop(sep->visual);
-        m_items.insert(m_items.begin() + static_cast<ptrdiff_t>(firstRightIdx), std::move(sep));
+        m_items.insert(m_items.begin() + static_cast<ptrdiff_t>(firstRecentIdx), std::move(sep));
     } else if (!needSep && sepIdx >= 0) {
         m_itemsLayer.Children().Remove(m_items[sepIdx]->visual);
         m_items.erase(m_items.begin() + sepIdx);
@@ -387,36 +388,33 @@ void DockWindow::RebuildVisuals() {
     const int extractPx = mathx::Clamp(
         static_cast<int>(std::ceil(m_config.iconSize * m_config.magnification * m_dpiScale)), 128, 256);
 
-    // 1. 用户固定应用
-    for (const auto& itemCfg : m_config.pinned) {
-        auto entry = CreateIconEntry(DockSlotKind::Pinned, itemCfg, ExtractItemIcon(itemCfg, extractPx));
-        m_itemsLayer.Children().InsertAtTop(entry->visual);
-        m_itemsLayer.Children().InsertAtTop(entry->indicatorVisual);
-        m_items.push_back(std::move(entry));
+    // 1. 固定图标（按 slotOrder 顺序构建：固定应用 + 设置 + 桌面 + 回收站）
+    //    每个固定项用一个标记槽位标识。pinned 通过 target 查找配置；settings/desktop/trash 为常驻项。
+    std::unordered_map<std::wstring, DockItemConfig> pinnedByTarget;
+    for (const auto& p : m_config.pinned) pinnedByTarget[p.target] = p;
+
+    // 构建顺序：优先使用 slotOrder；为空则按默认顺序（pinned 顺序 + settings + desktop + trash）。
+    std::vector<std::wstring> order;
+    if (!m_config.slotOrder.empty()) {
+        order = m_config.slotOrder;
+    } else {
+        for (const auto& p : m_config.pinned) order.push_back(L"p:" + p.target);
+        order.push_back(L"settings");
+        order.push_back(L"desktop");
+        if (m_config.showRecycleBin) order.push_back(L"trash");
     }
 
-    // 2. 常驻设置按钮（点击打开 Dock 设置菜单）
-    {
+    auto makeSettings = [&]() {
         DockItemConfig settingsCfg{L"设置", L"", L"", L""};
         IconBitmap settingsBmp = MacAppIcons::Render(MacSystemIconKind::DockSettings, extractPx);
-        auto settings = CreateIconEntry(DockSlotKind::Settings, settingsCfg, std::move(settingsBmp));
-        m_itemsLayer.Children().InsertAtTop(settings->visual);
-        m_itemsLayer.Children().InsertAtTop(settings->indicatorVisual);
-        m_items.push_back(std::move(settings));
-    }
-
-    // 3. 常驻桌面按钮（切换桌面图标显隐）
-    {
+        return CreateIconEntry(DockSlotKind::Settings, settingsCfg, std::move(settingsBmp));
+    };
+    auto makeDesktop = [&]() {
         DockItemConfig desktopCfg{L"显示桌面", L"", L"", L""};
         IconBitmap desktopBmp = MacAppIcons::Render(MacSystemIconKind::Desktop, extractPx);
-        auto desktop = CreateIconEntry(DockSlotKind::ShowDesktop, desktopCfg, std::move(desktopBmp));
-        m_itemsLayer.Children().InsertAtTop(desktop->visual);
-        m_itemsLayer.Children().InsertAtTop(desktop->indicatorVisual);
-        m_items.push_back(std::move(desktop));
-    }
-
-    // 4. 右侧系统回收站
-    if (m_config.showRecycleBin) {
+        return CreateIconEntry(DockSlotKind::ShowDesktop, desktopCfg, std::move(desktopBmp));
+    };
+    auto makeTrash = [&]() {
         const bool hasTrash = m_recycleBin.HasItems();
         DockItemConfig trashCfg{L"废纸篓", L"shell:RecycleBinFolder", L"", L""};
         IconBitmap trashBmp = m_config.useMacSystemIcons
@@ -425,11 +423,45 @@ void DockWindow::RebuildVisuals() {
                                                         extractPx)
                                   : IconExtractor::ExtractStock(hasTrash ? SIID_RECYCLERFULL : SIID_RECYCLER,
                                                                 extractPx);
-        auto trash = CreateIconEntry(DockSlotKind::Trash, trashCfg, std::move(trashBmp));
-        m_itemsLayer.Children().InsertAtTop(trash->visual);
-        m_itemsLayer.Children().InsertAtTop(trash->indicatorVisual);
-        m_items.push_back(std::move(trash));
+        return CreateIconEntry(DockSlotKind::Trash, trashCfg, std::move(trashBmp));
+    };
+
+    std::unordered_set<std::wstring> placedTargets;
+    bool placedSettings = false, placedDesktop = false, placedTrash = false;
+
+    auto appendEntry = [&](std::unique_ptr<ItemEntry> entry) {
+        m_itemsLayer.Children().InsertAtTop(entry->visual);
+        m_itemsLayer.Children().InsertAtTop(entry->indicatorVisual);
+        m_items.push_back(std::move(entry));
+    };
+
+    for (const auto& token : order) {
+        if (token == L"settings") {
+            if (!placedSettings) { placedSettings = true; appendEntry(makeSettings()); }
+        } else if (token == L"desktop") {
+            if (!placedDesktop) { placedDesktop = true; appendEntry(makeDesktop()); }
+        } else if (token == L"trash") {
+            if (m_config.showRecycleBin && !placedTrash) { placedTrash = true; appendEntry(makeTrash()); }
+        } else if (token.rfind(L"p:", 0) == 0) {
+            const std::wstring target = token.substr(2);
+            auto it = pinnedByTarget.find(target);
+            if (it != pinnedByTarget.end() && placedTargets.insert(target).second) {
+                appendEntry(CreateIconEntry(DockSlotKind::Pinned, it->second, ExtractItemIcon(it->second, extractPx)));
+            }
+        }
     }
+
+    // 兜底：追加尚未放入的固定应用（slotOrder 缺失的 pinned，例如新建/导入的）。
+    for (const auto& p : m_config.pinned) {
+        if (placedTargets.count(p.target) == 0) {
+            placedTargets.insert(p.target);
+            appendEntry(CreateIconEntry(DockSlotKind::Pinned, p, ExtractItemIcon(p, extractPx)));
+        }
+    }
+    // 兜底：确保设置/桌面/回收站常驻。
+    if (!placedSettings) appendEntry(makeSettings());
+    if (!placedDesktop) appendEntry(makeDesktop());
+    if (m_config.showRecycleBin && !placedTrash) appendEntry(makeTrash());
 
     EnsureSeparator();
 
@@ -606,12 +638,8 @@ void DockWindow::SyncRunningApps() {
         m_itemsLayer.Children().InsertAtTop(entry->visual);
         m_itemsLayer.Children().InsertAtTop(entry->indicatorVisual);
 
-        const int trashIdx = FindTrashIndex();
-        if (trashIdx >= 0) {
-            m_items.insert(m_items.begin() + trashIdx, std::move(entry));
-        } else {
-            m_items.push_back(std::move(entry));
-        }
+        // 动态运行项统一追加到列表末尾，分割线由 EnsureSeparator 维护在固定区与运行区之间。
+        m_items.push_back(std::move(entry));
         changed = true;
     }
 
@@ -689,10 +717,15 @@ void DockWindow::CheckMultiMonitorFollow() {
     }
 }
 
-size_t DockWindow::PinnedCount() const {
+bool DockWindow::IsFixedKind(DockSlotKind kind) {
+    return kind == DockSlotKind::Pinned || kind == DockSlotKind::Settings ||
+           kind == DockSlotKind::ShowDesktop || kind == DockSlotKind::Trash;
+}
+
+size_t DockWindow::FixedCount() const {
     size_t cnt = 0;
     for (size_t i = 0; i < m_items.size(); ++i) {
-        if (m_items[i]->kind == DockSlotKind::Pinned) ++cnt;
+        if (IsFixedKind(m_items[i]->kind)) ++cnt;
         else break;
     }
     return cnt;
@@ -707,7 +740,7 @@ int DockWindow::FindTrashIndex() const {
 
 void DockWindow::BeginDragFrom(size_t index, float dipX, float dipY) {
     if (m_config.lockDock) return;
-    if (index >= m_items.size() || m_items[index]->kind != DockSlotKind::Pinned) return;
+    if (index >= m_items.size() || !IsFixedKind(m_items[index]->kind)) return;
     if (index >= m_layout.items.size()) return;
 
     m_tooltip.HideImmediately();
@@ -751,13 +784,15 @@ void DockWindow::UpdateDrag(float dipX, float dipY) {
 
     const DockOrientation ori = DockLayout::ParseOrientation(m_config.dockPosition);
     const bool vertical = (ori != DockOrientation::Bottom);
+    // 仅固定应用（Pinned）允许拖离 Dock 移除；设置/桌面/回收站为常驻项，不可移除。
+    const bool removable = (m_draggedItem->kind == DockSlotKind::Pinned);
     bool detach = false;
     if (ori == DockOrientation::Bottom) {
-        detach = (m_dragCurCenterDipY < m_layout.plateY - 48.0f);
+        detach = removable && (m_dragCurCenterDipY < m_layout.plateY - 48.0f);
     } else if (ori == DockOrientation::Left) {
-        detach = (m_dragCurCenterDipX > m_layout.plateX + m_layout.plateWidth + 48.0f);
+        detach = removable && (m_dragCurCenterDipX > m_layout.plateX + m_layout.plateWidth + 48.0f);
     } else {
-        detach = (m_dragCurCenterDipX < m_layout.plateX - 48.0f);
+        detach = removable && (m_dragCurCenterDipX < m_layout.plateX - 48.0f);
     }
     m_dragDetached = detach;
 
@@ -767,7 +802,7 @@ void DockWindow::UpdateDrag(float dipX, float dipY) {
         m_draggedItem->scale.target = 1.0f;
     } else {
         const float axisCoord = vertical ? m_dragCurCenterDipY : m_dragCurCenterDipX;
-        m_insertGapSlot = DockLayout::ComputeDragInsertSlot(m_layout, axisCoord, PinnedCount());
+        m_insertGapSlot = DockLayout::ComputeDragInsertSlot(m_layout, axisCoord, FixedCount());
         m_insertGapWidth.target = m_config.iconSize + m_config.iconSpacing;
         m_dragOpacity.target = 0.96f;
         m_draggedItem->scale.target = std::max(1.12f, m_config.magnification * 0.80f);
@@ -793,7 +828,7 @@ void DockWindow::FinishDrag(bool commit) {
         SyncRunningApps();
     } else {
         const int minSlot = 0;
-        const int maxSlot = static_cast<int>(PinnedCount());
+        const int maxSlot = static_cast<int>(FixedCount());
         const int dst = commit ? std::clamp(m_insertGapSlot, minSlot, maxSlot)
                                : std::clamp(m_dragOriginalSlot, minSlot, maxSlot);
 
@@ -835,8 +870,18 @@ void DockWindow::CancelDrag() {
 
 void DockWindow::SyncPinnedToConfig() {
     m_config.pinned.clear();
+    m_config.slotOrder.clear();
     for (const auto& item : m_items) {
-        if (item->kind == DockSlotKind::Pinned) m_config.pinned.push_back(item->config);
+        if (item->kind == DockSlotKind::Pinned) {
+            m_config.pinned.push_back(item->config);
+            m_config.slotOrder.push_back(L"p:" + item->config.target);
+        } else if (item->kind == DockSlotKind::Settings) {
+            m_config.slotOrder.push_back(L"settings");
+        } else if (item->kind == DockSlotKind::ShowDesktop) {
+            m_config.slotOrder.push_back(L"desktop");
+        } else if (item->kind == DockSlotKind::Trash) {
+            m_config.slotOrder.push_back(L"trash");
+        }
     }
     m_config.Save();
 }
@@ -893,7 +938,7 @@ DWORD DockWindow::HandleExternalDragOver(POINT screenPt, const std::vector<std::
 
     m_extDropOverTrash = false;
     const bool vertical = (DockLayout::ParseOrientation(m_config.dockPosition) != DockOrientation::Bottom);
-    m_insertGapSlot = DockLayout::ComputeDragInsertSlot(m_layout, vertical ? dipY : dipX, PinnedCount());
+    m_insertGapSlot = DockLayout::ComputeDragInsertSlot(m_layout, vertical ? dipY : dipX, FixedCount());
     m_insertGapWidth.target = m_config.iconSize + m_config.iconSpacing;
     Wake();
     return DROPEFFECT_COPY;
@@ -912,7 +957,7 @@ void DockWindow::HandleExternalDrop(POINT, const std::vector<std::wstring>& path
     if (m_config.lockDock) return;
     const bool dropToTrash = m_extDropOverTrash;
     const int firstPin = 0;
-    const int maxPin = static_cast<int>(PinnedCount());
+    const int maxPin = static_cast<int>(FixedCount());
     const int insertAt = std::clamp(m_insertGapSlot, firstPin, maxPin);
     HandleExternalDragLeave();
 
@@ -972,7 +1017,7 @@ void DockWindow::AddDockItem(const DockItemConfig& cfg) {
     m_itemsLayer.Children().InsertAtTop(entry->visual);
     m_itemsLayer.Children().InsertAtTop(entry->indicatorVisual);
 
-    const size_t insertPos = PinnedCount();
+    const size_t insertPos = FixedCount();
     m_items.insert(m_items.begin() + static_cast<ptrdiff_t>(insertPos), std::move(entry));
     SyncPinnedToConfig();
     EnsureSeparator();
@@ -1007,7 +1052,7 @@ void DockWindow::PinRecentItem(size_t index) {
     item->kind = DockSlotKind::Pinned;
     item->recentKey.clear();
 
-    const size_t insertPos = PinnedCount();
+    const size_t insertPos = FixedCount();
     m_items.insert(m_items.begin() + static_cast<ptrdiff_t>(insertPos), std::move(item));
     SyncPinnedToConfig();
     EnsureSeparator();
@@ -1791,7 +1836,7 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
             if (m_dragPhase == DragPhase::Pending && m_pressedIndex >= 0 &&
                 static_cast<size_t>(m_pressedIndex) < m_items.size() &&
-                m_items[m_pressedIndex]->kind == DockSlotKind::Pinned) {
+                IsFixedKind(m_items[m_pressedIndex]->kind)) {
                 const float dx = m_pointerDipX - m_dragStartDipX;
                 const float dy = m_pointerDipY - m_dragStartDipY;
                 if (dx * dx + dy * dy >= 36.0f) {
@@ -1802,9 +1847,19 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             } else if (m_dockDragging) {
                 const DockOrientation ori = DockLayout::ParseOrientation(m_config.dockPosition);
                 const bool vertical = (ori != DockOrientation::Bottom);
-                const float delta = (vertical ? (m_pointerDipY - m_dockDragStartDipY)
-                                              : (m_pointerDipX - m_dockDragStartDipX));
-                m_config.dockOffsetX = m_dockDragStartOffset + delta;
+                const float deltaAxis = (vertical ? (m_pointerDipY - m_dockDragStartDipY)
+                                                  : (m_pointerDipX - m_dockDragStartDipX));
+                // 副轴（远离停靠边缘方向）增量：底部=上移为正，左=右移为正，右=左移为正
+                float deltaPerp = 0.0f;
+                if (ori == DockOrientation::Bottom) {
+                    deltaPerp = m_dockDragStartDipY - m_pointerDipY;
+                } else if (ori == DockOrientation::Left) {
+                    deltaPerp = m_pointerDipX - m_dockDragStartDipX;
+                } else {
+                    deltaPerp = m_dockDragStartDipX - m_pointerDipX;
+                }
+                m_config.dockOffsetX = m_dockDragStartOffset + deltaAxis;
+                m_config.dockOffsetY = m_dockDragStartOffsetY + deltaPerp;
                 Wake();
             }
 
@@ -1844,6 +1899,7 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     m_dockDragStartDipX = dipX;
                     m_dockDragStartDipY = dipY;
                     m_dockDragStartOffset = m_config.dockOffsetX;
+                    m_dockDragStartOffsetY = m_config.dockOffsetY;
                 }
             }
             Wake();

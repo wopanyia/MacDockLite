@@ -102,9 +102,9 @@ DockLayoutResult DockLayout::Compute(const std::vector<DockSlotInput>& inputs, f
     if (!vertical) {
         // ---- 底部水平 Dock ----
         const float plateBottom = containerHeight - cfg.bottomMargin;
-        const float plateY = plateBottom - plateThick;
-        const float baselineY = plateBottom - cfg.paddingY;
-        const float indicatorY = plateBottom - 3.2f;
+        const float plateY = plateBottom - plateThick - cfg.dockOffsetY;
+        const float baselineY = plateY + plateThick - cfg.paddingY;
+        const float indicatorY = plateY + plateThick - 3.2f;
 
         out.plateWidth = plateLen;
         out.plateHeight = plateThick;
@@ -170,7 +170,8 @@ DockLayoutResult DockLayout::Compute(const std::vector<DockSlotInput>& inputs, f
 
     // ---- 左侧 / 右侧竖排 Dock ----
     const bool isLeft = (out.orientation == DockOrientation::Left);
-    const float plateX = isLeft ? cfg.bottomMargin : (containerWidth - cfg.bottomMargin - plateThick);
+    const float plateX = isLeft ? (cfg.bottomMargin + cfg.dockOffsetY)
+                                : (containerWidth - cfg.bottomMargin - plateThick - cfg.dockOffsetY);
     const float plateY = (containerHeight - plateLen) * 0.5f + cfg.dockOffsetX;
     const float baselineX = isLeft ? (plateX + cfg.paddingY) : (plateX + plateThick - cfg.paddingY);
     const float indicatorX = isLeft ? (plateX + 3.2f) : (plateX + plateThick - 3.2f);
@@ -281,16 +282,17 @@ int DockLayout::HitTest(const DockLayoutResult& layout, float dipX, float dipY) 
 }
 
 int DockLayout::ComputeDragInsertSlot(const DockLayoutResult& layout, float dipAxisCoord,
-                                      size_t pinnedCount) {
+                                      size_t fixedCount) {
     const bool vertical = (layout.orientation != DockOrientation::Bottom);
     int slot = 0;
-    const size_t maxEnd = std::min(layout.items.size(), pinnedCount);
+    const size_t maxEnd = std::min(layout.items.size(), fixedCount);
     for (size_t i = 0; i < maxEnd; ++i) {
-        if (layout.items[i].kind != DockSlotKind::Pinned) break;
+        const auto k = layout.items[i].kind;
+        if (k == DockSlotKind::Separator || k == DockSlotKind::Recent) break;
         const float center = vertical ? layout.items[i].centerY : layout.items[i].centerX;
         if (dipAxisCoord > center) slot = static_cast<int>(i + 1);
     }
-    return std::clamp(slot, 0, static_cast<int>(pinnedCount));
+    return std::clamp(slot, 0, static_cast<int>(fixedCount));
 }
 
 BounceSample DockLayout::SampleBounce(float elapsedSec, float maxJumpHeight, float periodSec) {

@@ -43,6 +43,7 @@ struct DockConfig {
     // ---- 位置与原生任务栏联动 ----
     std::wstring dockPosition = L"bottom";  // "bottom" | "left" | "right"
     float dockOffsetX = 0.0f;               // 底托主轴偏移（DIP，整栏拖动后持久化）
+    float dockOffsetY = 0.0f;               // 底托副轴偏移（DIP，远离停靠边缘方向，整栏拖动后持久化）
     bool followMouseMonitor = false;        // 多显示器随鼠标切换显示屏幕
     std::wstring taskbarMode = L"hide";     // "keep" | "hide" | "appbar"
 
@@ -58,6 +59,14 @@ struct DockConfig {
     bool autoStart = false;           // 开机自动启动
 
     std::vector<DockItemConfig> pinned;
+
+    // 固定图标顺序（含固定应用、设置、桌面、回收站）。每项取值：
+    //   "p:<target>"  固定应用（target 与 pinned[].target 对应）
+    //   "settings"    常驻设置按钮
+    //   "desktop"     常驻桌面按钮
+    //   "trash"       回收站
+    // 为空时按默认顺序（pinned 顺序 + settings + desktop + trash）构建。
+    std::vector<std::wstring> slotOrder;
 
     static std::wstring ConfigPath();
     static DockConfig LoadOrCreateDefault();

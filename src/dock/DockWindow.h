@@ -106,8 +106,9 @@ private:
     void FinishDrag(bool commit);
     void CancelDrag();
     void SyncPinnedToConfig();
-    size_t PinnedCount() const;
+    size_t FixedCount() const;  // 可拖动重排的固定图标数量（Pinned+Settings+ShowDesktop+Trash）
     int FindTrashIndex() const;
+    static bool IsFixedKind(DockSlotKind kind);
 
     // 外部 OLE 拖放（拖入固定 / 拖入回收站）
     void RegisterExternalDropTarget();
@@ -215,6 +216,7 @@ private:
     float m_dockDragStartDipX = 0.0f;
     float m_dockDragStartDipY = 0.0f;
     float m_dockDragStartOffset = 0.0f;
+    float m_dockDragStartOffsetY = 0.0f;
 
     // 智能隐藏 / 全屏避让状态
     bool m_occludedHide = false;
