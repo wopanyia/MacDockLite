@@ -21,6 +21,9 @@
 #include <propsys.h>
 #include <propvarutil.h>
 #include <wincodec.h>
+#include <appmodel.h>
+#include <tlhelp32.h>
+#include <sddl.h>
 #include <commdlg.h>
 #include <dwmapi.h>
 
