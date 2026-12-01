@@ -309,6 +309,41 @@ void DockWindow::UpdateMonitorMetrics(HMONITOR preferredMonitor) {
     m_lastInputRectPx = {};
 }
 
+void DockWindow::ClampDockOffsets() {
+    // 保证底托（plate）始终有至少一部分留在屏幕可视范围内，防止整栏拖动后消失无法找回。
+    const DockOrientation ori = DockLayout::ParseOrientation(m_config.dockPosition);
+    const bool vertical = (ori != DockOrientation::Bottom);
+
+    const float plateThick = m_config.iconSize + m_config.paddingY * 2.0f;
+    // plate 的主轴长度（拖动过程中尺寸不变，用当前布局结果即可）。
+    const float plateLen = vertical ? m_layout.plateHeight : m_layout.plateWidth;
+    const float cw = std::max(1.0f, m_containerDipW);
+    const float ch = std::max(1.0f, m_containerDipH);
+
+    if (!vertical) {
+        // 底部：主轴水平（dockOffsetX），副轴竖直（dockOffsetY 向上）。
+        const float halfRangeX = std::max(0.0f, (cw - plateLen) * 0.5f);
+        const float minX = -halfRangeX;
+        const float maxX = halfRangeX;
+        m_config.dockOffsetX = std::clamp(m_config.dockOffsetX, minX, maxX);
+
+        // 竖直方向：plateBottom = ch - bottomMargin，plate 顶部 = plateBottom - plateThick - dockOffsetY。
+        // dockOffsetY=0 时贴底；最大可向上移动到 plate 顶部贴容器顶（即屏幕可视区顶部）。
+        const float maxY = std::max(0.0f, ch - m_config.bottomMargin - plateThick);
+        m_config.dockOffsetY = std::clamp(m_config.dockOffsetY, 0.0f, maxY);
+    } else {
+        const bool isLeft = (ori == DockOrientation::Left);
+        // 主轴竖直（dockOffsetX），副轴水平（dockOffsetY）。
+        const float halfRangeY = std::max(0.0f, (ch - plateLen) * 0.5f);
+        m_config.dockOffsetX = std::clamp(m_config.dockOffsetX, -halfRangeY, halfRangeY);
+
+        // 副轴：plateX = bottomMargin + dockOffsetY（左）或 containerWidth - bottomMargin - plateThick - dockOffsetY（右）。
+        const float minPerp = -m_config.bottomMargin;
+        const float maxPerp = std::max(minPerp, cw - m_config.bottomMargin - plateThick);
+        m_config.dockOffsetY = std::clamp(m_config.dockOffsetY, minPerp, maxPerp);
+    }
+}
+
 void DockWindow::ApplyTaskbarMode() {
     const int reservePx = static_cast<int>(std::ceil(
         (m_config.iconSize + m_config.paddingY * 2.0f + m_config.bottomMargin + 4.0f) * m_dpiScale));
@@ -511,6 +546,8 @@ void DockWindow::RebuildVisuals() {
 
     std::vector<DockSlotInput> inputs(m_items.size());
     for (size_t i = 0; i < m_items.size(); ++i) inputs[i].kind = m_items[i]->kind;
+    // 首次布局前钳制持久化的偏移，防止历史坏值导致底托在屏幕外消失。
+    ClampDockOffsets();
     m_layout = DockLayout::Compute(inputs, m_containerDipW, m_containerDipH, m_config);
     for (size_t i = 0; i < m_items.size() && i < m_layout.items.size(); ++i) {
         m_items[i]->prevLayoutX = m_layout.items[i].baseX;
@@ -2075,6 +2112,7 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     }
                     m_config.dockOffsetX = m_dockDragStartOffset + deltaAxis;
                     m_config.dockOffsetY = m_dockDragStartOffsetY + deltaPerp;
+                    ClampDockOffsets();
                     Wake();
                 }
             } else if (m_dockDragging) {
@@ -2093,6 +2131,7 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 }
                 m_config.dockOffsetX = m_dockDragStartOffset + deltaAxis;
                 m_config.dockOffsetY = m_dockDragStartOffsetY + deltaPerp;
+                ClampDockOffsets();
                 Wake();
             }
 

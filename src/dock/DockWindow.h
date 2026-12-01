@@ -138,6 +138,9 @@ private:
     void ToggleAutoHideDock();
     void ResetDock();
 
+    // 整栏拖动边界钳制（保证底托不超出屏幕）
+    void ClampDockOffsets();
+
     // 全局热键呼出
     void RegisterHotKey();
     void UnregisterHotKey();
