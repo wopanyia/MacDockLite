@@ -20,6 +20,7 @@ constexpr wchar_t kInputClass[] = L"MacDockInputWindow";
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kRecycleMessage = WM_APP + 2;
 constexpr UINT kWindowEventMessage = WM_APP + 3;
+constexpr UINT kRecycleQueryDone = WM_APP + 4;
 constexpr UINT kTrayId = 1001;
 
 constexpr UINT_PTR kTimerWindowSync = 1;
@@ -151,9 +152,8 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
 
     m_taskbar.Initialize(hInst, m_inputHwnd);
     LOG(L"[Create] taskbar initialized");
-    LOG(L"[Create] recycleBin registering...");
-    m_recycleBin.Register(m_renderHwnd, kRecycleMessage);
-    LOG(L"[Create] recycleBin registered");
+    m_recycleBin.Register(m_renderHwnd, kRecycleMessage, kRecycleQueryDone);
+    LOG(L"[Create] recycleBin registered (async query)");
     RegisterExternalDropTarget();
     LOG(L"[Create] drop target registered");
 
@@ -1608,11 +1608,13 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         case WM_SETTINGCHANGE:
             ApplyTheme(Theme::Detect());
             return 0;
-        case kRecycleMessage: {
-            bool hasItems = false;
-            if (m_recycleBin.HandleNotify(wParam, lParam, hasItems)) RefreshTrashIcon(hasItems);
+        case kRecycleMessage:
+            m_recycleBin.HandleNotify(wParam, lParam);
             return 0;
-        }
+        case kRecycleQueryDone:
+            m_recycleBin.SetHasItems(wParam != 0);
+            RefreshTrashIcon(wParam != 0);
+            return 0;
         case kWindowEventMessage:
             SetTimer(hwnd, kTimerWindowSync, 45, nullptr);
             return 0;
