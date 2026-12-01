@@ -12,10 +12,12 @@ enum class DockOrientation {
 };
 
 enum class DockSlotKind {
-    Pinned,     // 用户固定应用
-    Separator,  // 固定区与右侧区之间的分割线
-    Recent,     // 未固定但正在运行的应用
-    Trash,      // 系统回收站
+    Pinned,      // 用户固定应用
+    Separator,   // 固定区与右侧区之间的分割线
+    Recent,      // 未固定但正在运行的应用
+    Trash,       // 系统回收站
+    Settings,    // 常驻设置按钮
+    ShowDesktop, // 常驻桌面按钮（切换桌面图标显隐）
 };
 
 struct DockSlotInput {

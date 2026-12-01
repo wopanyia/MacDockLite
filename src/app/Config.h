@@ -50,6 +50,8 @@ struct DockConfig {
     bool enableTooltip = true;        // 悬停毛玻璃气泡提示
     bool smartHide = false;           // 智能隐藏（有窗口遮挡边缘时自动滑出）
     bool hideOnFullscreen = true;     // 全屏游戏/视频自动隐藏
+    bool lockDock = false;            // 锁定 Dock：禁止添加/删除/移动图标
+    bool hideDesktopIcons = false;    // 桌面图标是否已隐藏（由桌面按钮切换）
 
     std::vector<DockItemConfig> pinned;
 

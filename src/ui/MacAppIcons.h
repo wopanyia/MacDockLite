@@ -23,6 +23,8 @@ enum class MacSystemIconKind {
     Camera,           // 相机 (WindowsCamera)
     Screenshot,       // 截图工具 (SnippingTool / ScreenClippingHost)
     Clock,            // 闹钟与时钟 (WindowsAlarms)
+    DockSettings,     // Dock 设置（齿轮）
+    Desktop,          // 桌面（显示器）
 };
 
 // 1:1 macOS Sequoia 原生超椭圆（Squircle）高清系统图标生成器：

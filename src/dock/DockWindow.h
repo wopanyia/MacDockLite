@@ -130,6 +130,8 @@ private:
     void SetIndicatorStyle(const std::wstring& style);
     void SetTaskbarMode(const std::wstring& mode);
     void ToggleSmartHide();
+    void ToggleLockDock();
+    void ToggleDesktopIcons();
 
     void CreateTrayIcon();
     void RemoveTrayIcon();

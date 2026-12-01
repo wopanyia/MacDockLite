@@ -760,6 +760,59 @@ IconBitmap MacAppIcons::Render(MacSystemIconKind kind, int sizePx) {
             break;
         }
 
+        case MacSystemIconKind::DockSettings: {
+            // Dock 设置：深色圆角底 + 中央齿轮
+            auto bg = MakeLinearGrad(rt.get(), 0, pad, 0, s - pad,
+                                     D2D1::ColorF(0.32f, 0.34f, 0.40f, 1.0f),
+                                     D2D1::ColorF(0.14f, 0.16f, 0.20f, 1.0f));
+            DrawSquircleShadowAndBase(rt.get(), s, bg.get(), false);
+
+            const float cx = s * 0.5f;
+            const float cy = s * 0.5f;
+            auto gearMetal = MakeLinearGrad(rt.get(), 0, s * 0.20f, 0, s * 0.80f,
+                                            D2D1::ColorF(0.97f, 0.98f, 1.0f, 1.0f),
+                                            D2D1::ColorF(0.62f, 0.66f, 0.72f, 1.0f));
+            for (int i = 0; i < 8; ++i) {
+                const float a = static_cast<float>(i) * (mathx::kPi / 4.0f);
+                rt->DrawLine(
+                    D2D1::Point2F(cx + std::cos(a) * s * 0.21f, cy + std::sin(a) * s * 0.21f),
+                    D2D1::Point2F(cx + std::cos(a) * s * 0.31f, cy + std::sin(a) * s * 0.31f),
+                    gearMetal.get(), s * 0.06f, roundStroke.get());
+            }
+            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), s * 0.22f, s * 0.22f), gearMetal.get(),
+                            s * 0.06f);
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), s * 0.08f, s * 0.08f),
+                            MakeSolid(rt.get(), 0.20f, 0.22f, 0.28f, 1.0f).get());
+            break;
+        }
+
+        case MacSystemIconKind::Desktop: {
+            // 桌面：蓝灰圆角底 + 白色显示器轮廓 + 底座
+            auto bg = MakeLinearGrad(rt.get(), 0, pad, 0, s - pad,
+                                     D2D1::ColorF(0.20f, 0.50f, 0.92f, 1.0f),
+                                     D2D1::ColorF(0.09f, 0.28f, 0.66f, 1.0f));
+            DrawSquircleShadowAndBase(rt.get(), s, bg.get(), false);
+
+            auto white = MakeSolid(rt.get(), 0.98f, 0.99f, 1.0f, 1.0f);
+            const float mx0 = s * 0.18f, mx1 = s * 0.82f;
+            const float my0 = s * 0.24f, my1 = s * 0.68f;
+            rt->DrawRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(mx0, my0, mx1, my1), s * 0.04f, s * 0.04f), white.get(),
+                s * 0.045f, roundStroke.get());
+            // 屏幕内小亮点
+            rt->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(mx0 + s * 0.09f, my0 + s * 0.09f, mx1 - s * 0.22f,
+                                              my0 + s * 0.17f),
+                                  s * 0.02f, s * 0.02f),
+                white.get());
+            // 支架
+            rt->DrawLine(D2D1::Point2F(s * 0.5f, my1), D2D1::Point2F(s * 0.5f, s * 0.78f), white.get(),
+                         s * 0.045f, roundStroke.get());
+            rt->DrawLine(D2D1::Point2F(s * 0.36f, s * 0.80f), D2D1::Point2F(s * 0.64f, s * 0.80f),
+                         white.get(), s * 0.05f, roundStroke.get());
+            break;
+        }
+
         default:
             break;
     }

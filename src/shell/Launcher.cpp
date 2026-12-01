@@ -451,3 +451,27 @@ bool Launcher::MoveFilesToRecycleBin(const std::vector<std::wstring>& paths, HWN
     if (!anyAdded) return false;
     return SUCCEEDED(fileOp->PerformOperations());
 }
+
+bool Launcher::ToggleDesktopIcons(bool hide) {
+    // 桌面图标由 Progman 下的 SHELLDLL_DefView 子窗口承载。
+    // 向其发送 WM_COMMAND (0x7402) 可在显示/隐藏之间切换；Progman 自身也要发一次。
+    HWND progman = FindWindowW(L"Progman", nullptr);
+    HWND defView = nullptr;
+    if (progman) {
+        // 若被 WorkerW 接管，SHELLDLL_DefView 可能不在 Progman 直接子窗口下，
+        // 但绝大多数单屏场景仍在 Progman 下。发消息给两者最稳妥。
+        defView = FindWindowExW(progman, nullptr, L"SHELLDLL_DefView", nullptr);
+    }
+    if (!defView) {
+        defView = FindWindowW(L"SHELLDLL_DefView", nullptr);
+    }
+
+    const UINT toggleMsg = 0x7402;  // WM_COMMAND 的桌面图标切换命令
+    if (defView) {
+        SendMessageW(defView, WM_COMMAND, toggleMsg, 0);
+    }
+    if (progman) {
+        SendMessageW(progman, WM_COMMAND, toggleMsg, 0);
+    }
+    return hide;  // 由调用方维护期望状态
+}

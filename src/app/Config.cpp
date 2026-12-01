@@ -136,6 +136,8 @@ DockConfig DockConfig::LoadOrCreateDefault() {
     cfg.enableTooltip = ReadBoolOr(root, L"enableTooltip", cfg.enableTooltip);
     cfg.smartHide = ReadBoolOr(root, L"smartHide", cfg.smartHide);
     cfg.hideOnFullscreen = ReadBoolOr(root, L"hideOnFullscreen", cfg.hideOnFullscreen);
+    cfg.lockDock = ReadBoolOr(root, L"lockDock", cfg.lockDock);
+    cfg.hideDesktopIcons = ReadBoolOr(root, L"hideDesktopIcons", cfg.hideDesktopIcons);
 
     if (root.HasKey(L"pinned")) {
         const auto val = root.Lookup(L"pinned");
@@ -196,6 +198,8 @@ bool DockConfig::Save() const {
     root.Insert(L"enableTooltip", JsonValue::CreateBooleanValue(enableTooltip));
     root.Insert(L"smartHide", JsonValue::CreateBooleanValue(smartHide));
     root.Insert(L"hideOnFullscreen", JsonValue::CreateBooleanValue(hideOnFullscreen));
+    root.Insert(L"lockDock", JsonValue::CreateBooleanValue(lockDock));
+    root.Insert(L"hideDesktopIcons", JsonValue::CreateBooleanValue(hideDesktopIcons));
 
     JsonArray arr;
     for (const auto& p : pinned) {

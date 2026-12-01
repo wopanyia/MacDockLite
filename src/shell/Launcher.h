@@ -50,4 +50,7 @@ void EmptyRecycleBin(HWND ownerHwnd = nullptr);
 // 通过 IFileOperation 将拖入回收站图标的文件安全移入回收站（支持撤销）。
 bool MoveFilesToRecycleBin(const std::vector<std::wstring>& paths, HWND ownerHwnd = nullptr);
 
+// 切换桌面图标显示/隐藏，返回切换后的状态（true=已隐藏）。
+bool ToggleDesktopIcons(bool hide);
+
 }  // namespace Launcher

@@ -47,6 +47,7 @@ constexpr int kGlobalCmdThemeBase = 2020;     // +0..+4 五套皮肤
 constexpr int kGlobalCmdIndicatorBase = 2030; // +0 dot / +1 pill / +2 none
 constexpr int kGlobalCmdReload = 2040;
 constexpr int kGlobalCmdExit = 2041;
+constexpr int kGlobalCmdLockDock = 2050;
 
 constexpr const wchar_t* kThemeIds[] = {L"sequoia_glass", L"obsidian_noir", L"pearl_frost", L"aurora_neon",
                                         L"minimal_float"};
@@ -387,7 +388,27 @@ void DockWindow::RebuildVisuals() {
         m_items.push_back(std::move(entry));
     }
 
-    // 2. 右侧系统回收站
+    // 2. 常驻设置按钮（点击打开 Dock 设置菜单）
+    {
+        DockItemConfig settingsCfg{L"设置", L"", L"", L""};
+        IconBitmap settingsBmp = MacAppIcons::Render(MacSystemIconKind::DockSettings, extractPx);
+        auto settings = CreateIconEntry(DockSlotKind::Settings, settingsCfg, std::move(settingsBmp));
+        m_itemsLayer.Children().InsertAtTop(settings->visual);
+        m_itemsLayer.Children().InsertAtTop(settings->indicatorVisual);
+        m_items.push_back(std::move(settings));
+    }
+
+    // 3. 常驻桌面按钮（切换桌面图标显隐）
+    {
+        DockItemConfig desktopCfg{L"显示桌面", L"", L"", L""};
+        IconBitmap desktopBmp = MacAppIcons::Render(MacSystemIconKind::Desktop, extractPx);
+        auto desktop = CreateIconEntry(DockSlotKind::ShowDesktop, desktopCfg, std::move(desktopBmp));
+        m_itemsLayer.Children().InsertAtTop(desktop->visual);
+        m_itemsLayer.Children().InsertAtTop(desktop->indicatorVisual);
+        m_items.push_back(std::move(desktop));
+    }
+
+    // 4. 右侧系统回收站
     if (m_config.showRecycleBin) {
         const bool hasTrash = m_recycleBin.HasItems();
         DockItemConfig trashCfg{L"废纸篓", L"shell:RecycleBinFolder", L"", L""};
@@ -678,6 +699,7 @@ int DockWindow::FindTrashIndex() const {
 }
 
 void DockWindow::BeginDragFrom(size_t index, float dipX, float dipY) {
+    if (m_config.lockDock) return;
     if (index >= m_items.size() || m_items[index]->kind != DockSlotKind::Pinned) return;
     if (index >= m_layout.items.size()) return;
 
@@ -839,6 +861,7 @@ void DockWindow::RevokeExternalDropTarget() {
 }
 
 DWORD DockWindow::HandleExternalDragOver(POINT screenPt, const std::vector<std::wstring>& paths) {
+    if (m_config.lockDock) return DROPEFFECT_NONE;
     if (paths.empty()) return DROPEFFECT_NONE;
 
     const float dipX = static_cast<float>(screenPt.x - m_windowLeftPx) / m_dpiScale;
@@ -878,6 +901,7 @@ void DockWindow::HandleExternalDragLeave() {
 }
 
 void DockWindow::HandleExternalDrop(POINT, const std::vector<std::wstring>& paths) {
+    if (m_config.lockDock) return;
     const bool dropToTrash = m_extDropOverTrash;
     const int firstPin = 0;
     const int maxPin = static_cast<int>(PinnedCount());
@@ -1068,10 +1092,26 @@ void DockWindow::ToggleSmartHide() {
     Wake();
 }
 
+void DockWindow::ToggleLockDock() {
+    m_config.lockDock = !m_config.lockDock;
+    m_config.Save();
+}
+
+void DockWindow::ToggleDesktopIcons() {
+    m_config.hideDesktopIcons = !m_config.hideDesktopIcons;
+    Launcher::ToggleDesktopIcons(m_config.hideDesktopIcons);
+    m_config.Save();
+    Wake();
+}
+
 void DockWindow::ShowItemContextMenu(size_t index, int anchorScreenX, int anchorScreenY) {
     if (index >= m_items.size()) return;
     const auto& item = *m_items[index];
     if (item.kind == DockSlotKind::Separator) return;
+    if (item.kind == DockSlotKind::Settings || item.kind == DockSlotKind::ShowDesktop) {
+        ShowGlobalContextMenu(anchorScreenX, anchorScreenY);
+        return;
+    }
 
     m_tooltip.HideImmediately();
 
@@ -1104,10 +1144,10 @@ void DockWindow::ShowItemContextMenu(size_t index, int anchorScreenX, int anchor
     menu.push_back({kMenuCmdOpen, winCopy.empty() ? L"打开" : L"新建窗口 / 打开", true, false, false, false});
     menu.push_back({kMenuCmdOpenLocation, L"打开文件所在位置", true, false, false, false});
     menu.push_back({kMenuCmdPinToggle, kindCopy == DockSlotKind::Pinned ? L"从 Dock 中移除" : L"在 Dock 中保留",
-                    true, false, false, false});
+                    !m_config.lockDock, false, false, false});
 
     if (kindCopy == DockSlotKind::Pinned) {
-        menu.push_back({kMenuCmdChooseIcon, L"更改自定义图标…", true, false, false, false});
+        menu.push_back({kMenuCmdChooseIcon, L"更改自定义图标…", !m_config.lockDock, false, false, false});
         if (!cfgCopy.customIcon.empty()) {
             menu.push_back({kMenuCmdResetIcon, L"恢复默认图标", true, false, false, false});
         }
@@ -1133,6 +1173,7 @@ void DockWindow::ShowItemContextMenu(size_t index, int anchorScreenX, int anchor
                            } else if (id == kMenuCmdOpenLocation) {
                                Launcher::OpenFileLocation(cfgCopy.target);
                            } else if (id == kMenuCmdPinToggle) {
+                               if (m_config.lockDock) return;
                                if (kindCopy == DockSlotKind::Pinned) {
                                    for (size_t i = 0; i < m_items.size(); ++i) {
                                        if (m_items[i]->kind == DockSlotKind::Pinned &&
@@ -1171,7 +1212,7 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
 
     const TaskbarMode mode = ParseTaskbarMode(m_config.taskbarMode);
     std::vector<ContextMenuItem> menu = {
-        {kGlobalCmdAddItem, L"+ 添加应用或文件到 Dock…", true, false, false, false},
+        {kGlobalCmdAddItem, L"+ 添加应用或文件到 Dock…", !m_config.lockDock, false, false, false},
         ContextMenuItem::Separator(),
     };
     for (int i = 0; i < 5; ++i) {
@@ -1188,6 +1229,7 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
         {kGlobalCmdMacIcons, L"macOS 原生图标美化", true, m_config.useMacSystemIcons, false, false},
         {kGlobalCmdFollowMouse, L"跟随鼠标切换屏幕", true, m_config.followMouseMonitor, false, false},
         {kGlobalCmdSmartHide, L"智能自动隐藏", true, m_config.smartHide, false, false},
+        {kGlobalCmdLockDock, L"锁定 Dock（禁止增删移动）", true, m_config.lockDock, false, false},
         ContextMenuItem::Separator(),
         {kGlobalCmdTaskbarBase + 0, L"任务栏：保留原生任务栏", true, mode == TaskbarMode::Keep, false, false},
         {kGlobalCmdTaskbarBase + 1, L"任务栏：避让工作区 (AppBar)", true, mode == TaskbarMode::AppBar, false,
@@ -1201,7 +1243,7 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
 
     m_contextMenu.Show(anchorScreenX, anchorScreenY, menu, m_theme, m_dpiScale, [this](int id) {
         if (id == kGlobalCmdAddItem) {
-            ChooseAndAddDockItem();
+            if (!m_config.lockDock) ChooseAndAddDockItem();
         } else if (id >= kGlobalCmdThemeBase && id < kGlobalCmdThemeBase + 5) {
             SetDockTheme(kThemeIds[id - kGlobalCmdThemeBase]);
         } else if (id >= kGlobalCmdIndicatorBase && id < kGlobalCmdIndicatorBase + 3) {
@@ -1221,6 +1263,8 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
             m_config.Save();
         } else if (id == kGlobalCmdSmartHide) {
             ToggleSmartHide();
+        } else if (id == kGlobalCmdLockDock) {
+            ToggleLockDock();
         } else if (id == kGlobalCmdTaskbarBase + 0) {
             SetTaskbarMode(L"keep");
         } else if (id == kGlobalCmdTaskbarBase + 1) {
@@ -1250,6 +1294,20 @@ bool DockWindow::Step(float dt) {
             m_dragPhase = DragPhase::None;
         }
         m_pressedIndex = -1;
+    }
+
+    // 兜底：若鼠标已实际离开 Dock 窗口区域（例如点击图标启动应用导致焦点切换、
+    // WM_MOUSELEAVE 丢失），强制清除悬停态，避免鱼眼放大长期卡住。
+    if (m_pointerInside && m_dragPhase != DragPhase::Active && !m_extDropActive) {
+        POINT cur{};
+        if (GetCursorPos(&cur)) {
+            RECT r{};
+            GetWindowRect(m_inputHwnd, &r);
+            if (cur.x < r.left || cur.x > r.right || cur.y < r.top || cur.y > r.bottom) {
+                m_pointerInside = false;
+                m_pressedIndex = -1;
+            }
+        }
     }
 
     const DockOrientation ori = DockLayout::ParseOrientation(m_config.dockPosition);
@@ -1747,7 +1805,17 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 if (pressedIdx >= 0 && pressedIdx == hit && static_cast<size_t>(hit) < m_items.size()) {
                     auto& item = *m_items[hit];
 
-                    if (item.kind == DockSlotKind::Trash) {
+                    if (item.kind == DockSlotKind::Settings) {
+                        // 打开 Dock 设置菜单（锚定在该图标正上方）
+                        if (static_cast<size_t>(hit) < m_layout.items.size()) {
+                            const auto& l = m_layout.items[hit];
+                            const int ax = m_windowLeftPx + static_cast<int>(std::lround(l.centerX * m_dpiScale));
+                            const int ay = m_windowTopPx + static_cast<int>(std::lround(l.y * m_dpiScale));
+                            ShowGlobalContextMenu(ax, ay);
+                        }
+                    } else if (item.kind == DockSlotKind::ShowDesktop) {
+                        ToggleDesktopIcons();
+                    } else if (item.kind == DockSlotKind::Trash) {
                         Launcher::Launch(L"shell:RecycleBinFolder");
                     } else if (!item.windows.empty()) {
                         std::vector<HWND> hwnds;
