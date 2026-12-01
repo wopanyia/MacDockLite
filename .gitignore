@@ -1,0 +1,10 @@
+build/
+out/
+dist/
+*.user
+*.suo
+*.VC.db
+.vs/
+*.ilk
+*.pdb
+*.obj

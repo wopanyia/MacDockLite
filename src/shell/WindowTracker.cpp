@@ -1,0 +1,262 @@
+#include "pch.h"
+
+#include "shell/AppResolver.h"
+#include "shell/WindowTracker.h"
+
+WindowTracker* WindowTracker::s_instance = nullptr;
+
+namespace {
+
+std::wstring QueryProcessExePath(DWORD pid) {
+    if (pid == 0) return {};
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return {};
+    wchar_t buf[MAX_PATH * 2]{};
+    DWORD len = ARRAYSIZE(buf);
+    std::wstring out;
+    if (QueryFullProcessImageNameW(h, 0, buf, &len) && len > 0) {
+        out.assign(buf, len);
+    }
+    CloseHandle(h);
+    return out;
+}
+
+std::wstring QueryProcessAumid(DWORD pid) {
+    if (pid == 0) return {};
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return {};
+    UINT32 len = 0;
+    std::wstring out;
+    if (GetApplicationUserModelId(h, &len, nullptr) == ERROR_INSUFFICIENT_BUFFER && len > 1) {
+        out.resize(len);
+        if (GetApplicationUserModelId(h, &len, out.data()) == ERROR_SUCCESS) {
+            if (!out.empty() && out.back() == L'\0') out.pop_back();
+        } else {
+            out.clear();
+        }
+    }
+    CloseHandle(h);
+    return out;
+}
+
+bool IsIgnoredWindowClass(const wchar_t* cls) {
+    if (wcsncmp(cls, L"MacDock", 7) == 0) return true;
+    return wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+           wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0 ||
+           wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0 ||
+           wcscmp(cls, L"ApplicationManager_DesktopShellWindow") == 0 ||
+           wcscmp(cls, L"MultitaskingViewFrame") == 0 || wcscmp(cls, L"ForegroundStaging") == 0 ||
+           wcscmp(cls, L"Xaml_WindowedPopupClass") == 0;
+}
+
+bool IsIgnoredProcessExeLower(const std::wstring& exeLower) {
+    if (exeLower.empty()) return false;
+    const size_t pos = exeLower.find_last_of(L"\\/");
+    const std::wstring_view name =
+        (pos == std::wstring::npos) ? std::wstring_view(exeLower) : std::wstring_view(exeLower).substr(pos + 1);
+    return name == L"searchhost.exe" || name == L"searchapp.exe" || name == L"startmenuexperiencehost.exe" ||
+           name == L"shellexperiencehost.exe" || name == L"textinputhost.exe" || name == L"lockapp.exe" ||
+           name == L"widgets.exe" || name == L"screencapturehost.exe";
+}
+
+bool IsAppWindow(HWND hwnd, DWORD selfPid) {
+    if (!IsWindowVisible(hwnd)) return false;
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0 || pid == selfPid) return false;
+
+    const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if ((exStyle & WS_EX_TOOLWINDOW) != 0 && (exStyle & WS_EX_APPWINDOW) == 0) return false;
+    if ((exStyle & WS_EX_NOACTIVATE) != 0 && (exStyle & WS_EX_APPWINDOW) == 0) return false;
+    if (GetWindow(hwnd, GW_OWNER) != nullptr && (exStyle & WS_EX_APPWINDOW) == 0) return false;
+
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) {
+        return false;
+    }
+
+    wchar_t cls[128]{};
+    GetClassNameW(hwnd, cls, ARRAYSIZE(cls));
+    if (IsIgnoredWindowClass(cls)) return false;
+
+    if (!IsIconic(hwnd)) {
+        RECT rc{};
+        if (GetWindowRect(hwnd, &rc) && (rc.right <= rc.left || rc.bottom <= rc.top)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+struct EnumContext {
+    DWORD selfPid = 0;
+    HWND foreground = nullptr;
+    std::unordered_map<std::wstring, size_t> indexByKey;
+    std::vector<TrackedApp> apps;
+};
+
+BOOL CALLBACK EnumTopWindowProc(HWND hwnd, LPARAM lParam) {
+    auto* ctx = reinterpret_cast<EnumContext*>(lParam);
+    if (!IsAppWindow(hwnd, ctx->selfPid)) return TRUE;
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+
+    std::wstring exePath = QueryProcessExePath(pid);
+    std::wstring exeLower = AppResolver::NormalizeLower(exePath);
+    std::wstring aumid = QueryProcessAumid(pid);
+
+    if (exeLower.size() >= 24 &&
+        exeLower.compare(exeLower.size() - 24, 24, L"applicationframehost.exe") == 0) {
+        HWND coreChild = FindWindowExW(hwnd, nullptr, L"Windows.UI.Core.CoreWindow", nullptr);
+        if (!coreChild) return TRUE;
+        DWORD childPid = 0;
+        GetWindowThreadProcessId(coreChild, &childPid);
+        if (childPid != 0 && childPid != pid) {
+            pid = childPid;
+            exePath = QueryProcessExePath(childPid);
+            exeLower = AppResolver::NormalizeLower(exePath);
+            aumid = QueryProcessAumid(childPid);
+        }
+    }
+
+    if (IsIgnoredProcessExeLower(exeLower)) return TRUE;
+    if (exeLower.empty() && aumid.empty()) return TRUE;
+
+    wchar_t titleBuf[256]{};
+    GetWindowTextW(hwnd, titleBuf, ARRAYSIZE(titleBuf));
+    std::wstring title(titleBuf);
+    if (title.empty()) {
+        title = exePath.empty() ? aumid : AppResolver::FriendlyNameForPath(exePath);
+    }
+
+    const std::wstring aumidLower = AppResolver::NormalizeLower(aumid);
+    const std::wstring key = !aumidLower.empty() ? (L"aumid:" + aumidLower) : (L"exe:" + exeLower);
+
+    auto it = ctx->indexByKey.find(key);
+    size_t idx = 0;
+    if (it == ctx->indexByKey.end()) {
+        idx = ctx->apps.size();
+        ctx->indexByKey.emplace(key, idx);
+
+        TrackedApp app;
+        app.key = key;
+        app.exePath = exePath;
+        app.exePathLower = exeLower;
+        app.aumid = aumid;
+        app.aumidLower = aumidLower;
+        app.displayName = !exePath.empty() ? AppResolver::FriendlyNameForPath(exePath) : title;
+        if (app.displayName.empty()) app.displayName = title;
+        ctx->apps.push_back(std::move(app));
+    } else {
+        idx = it->second;
+    }
+
+    auto& app = ctx->apps[idx];
+    TrackedWindow win;
+    win.hwnd = hwnd;
+    win.pid = pid;
+    win.title = std::move(title);
+    win.minimized = IsIconic(hwnd) != FALSE;
+    win.foreground = (hwnd == ctx->foreground);
+    app.windows.push_back(std::move(win));
+
+    if (std::find(app.pids.begin(), app.pids.end(), pid) == app.pids.end()) {
+        app.pids.push_back(pid);
+    }
+    return TRUE;
+}
+
+}  // namespace
+
+WindowTracker::~WindowTracker() {
+    Stop();
+}
+
+void WindowTracker::Start(HWND notifyHwnd, UINT notifyMsg) {
+    Stop();
+    m_notifyHwnd = notifyHwnd;
+    m_notifyMsg = notifyMsg;
+    s_instance = this;
+
+    constexpr DWORD flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+    m_hookSystem = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, nullptr,
+                                   &WindowTracker::WinEventProc, 0, 0, flags);
+    m_hookObject = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_NAMECHANGE, nullptr,
+                                   &WindowTracker::WinEventProc, 0, 0, flags);
+    m_hookCloak = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, nullptr,
+                                  &WindowTracker::WinEventProc, 0, 0, flags);
+    Refresh();
+}
+
+void WindowTracker::Stop() {
+    if (m_hookSystem) {
+        UnhookWinEvent(m_hookSystem);
+        m_hookSystem = nullptr;
+    }
+    if (m_hookObject) {
+        UnhookWinEvent(m_hookObject);
+        m_hookObject = nullptr;
+    }
+    if (m_hookCloak) {
+        UnhookWinEvent(m_hookCloak);
+        m_hookCloak = nullptr;
+    }
+    if (s_instance == this) s_instance = nullptr;
+}
+
+void CALLBACK WindowTracker::WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject,
+                                          LONG idChild, DWORD, DWORD) {
+    if (!s_instance || !hwnd) return;
+
+    if (event == EVENT_SYSTEM_MINIMIZESTART) {
+        s_instance->m_lastMinimizedHwnd.store(hwnd);
+        s_instance->SignalDirty();
+        return;
+    }
+
+    if (event >= EVENT_OBJECT_CREATE) {
+        if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF) return;
+        if (event != EVENT_OBJECT_CREATE && event != EVENT_OBJECT_DESTROY &&
+            event != EVENT_OBJECT_SHOW && event != EVENT_OBJECT_HIDE &&
+            event != EVENT_OBJECT_NAMECHANGE && event != EVENT_OBJECT_CLOAKED &&
+            event != EVENT_OBJECT_UNCLOAKED) {
+            return;
+        }
+    } else if (event != EVENT_SYSTEM_FOREGROUND && event != EVENT_SYSTEM_MINIMIZEEND) {
+        return;
+    }
+
+    s_instance->SignalDirty();
+}
+
+void WindowTracker::SignalDirty() {
+    if (!m_notifyHwnd) return;
+    bool expected = false;
+    if (m_dirtyPosted.compare_exchange_strong(expected, true)) {
+        PostMessageW(m_notifyHwnd, m_notifyMsg, 0, 0);
+    }
+}
+
+void WindowTracker::Refresh() {
+    m_dirtyPosted.store(false);
+    m_foregroundHwnd = GetForegroundWindow();
+
+    EnumContext ctx;
+    ctx.selfPid = GetCurrentProcessId();
+    ctx.foreground = m_foregroundHwnd;
+    EnumWindows(&EnumTopWindowProc, reinterpret_cast<LPARAM>(&ctx));
+    m_apps = std::move(ctx.apps);
+}
+
+std::wstring WindowTracker::ForegroundAppName() const {
+    for (const auto& app : m_apps) {
+        if (app.HasForeground()) return app.displayName;
+    }
+    return L"桌面";
+}
+
+HWND WindowTracker::TakeLastMinimizedHwnd() {
+    return m_lastMinimizedHwnd.exchange(nullptr);
+}
