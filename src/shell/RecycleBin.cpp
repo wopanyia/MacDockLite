@@ -1,5 +1,6 @@
 #include "pch.h"
 
+#include "core/Log.h"
 #include "shell/RecycleBin.h"
 
 RecycleBin::~RecycleBin() {
