@@ -14,6 +14,7 @@ int App::Run(HINSTANCE hInst) {
     m_clock.Initialize();
     const DockConfig cfg = DockConfig::LoadOrCreateDefault();
     m_dock.Create(hInst, cfg, [this]() { m_animating = true; });
+    LOG(L"App: dock created, entering message loop");
 
     double lastTime = m_clock.Now();
     MSG msg{};
@@ -21,7 +22,10 @@ int App::Run(HINSTANCE hInst) {
     while (true) {
         if (m_animating) {
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                if (msg.message == WM_QUIT) return static_cast<int>(msg.wParam);
+                if (msg.message == WM_QUIT) {
+                    LOG(L"App: WM_QUIT in animating loop, code=%d", static_cast<int>(msg.wParam));
+                    return static_cast<int>(msg.wParam);
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -36,7 +40,10 @@ int App::Run(HINSTANCE hInst) {
         } else {
             // 所有弹簧均已静止：阻塞在消息队列上，CPU 占用 0%。
             const BOOL res = GetMessageW(&msg, nullptr, 0, 0);
-            if (res <= 0) return res == 0 ? static_cast<int>(msg.wParam) : 1;
+            if (res <= 0) {
+                LOG(L"App: GetMessage returned %d (msg=0x%04X), exiting", res, res == 0 ? msg.message : 0);
+                return res == 0 ? static_cast<int>(msg.wParam) : 1;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
 
