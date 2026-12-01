@@ -14,13 +14,18 @@ bool RecycleBin::QueryHasItems() {
 }
 
 void RecycleBin::Register(HWND hwnd, UINT notifyMsg) {
+    LOG(L"[RecycleBin] Register enter");
     Unregister();
+    LOG(L"[RecycleBin] unregistered");
     m_hasItems = QueryHasItems();
+    LOG(L"[RecycleBin] QueryHasItems=%d", m_hasItems ? 1 : 0);
 
     LPITEMIDLIST pidl = nullptr;
     if (FAILED(SHGetKnownFolderIDList(FOLDERID_RecycleBinFolder, 0, nullptr, &pidl)) || !pidl) {
+        LOG(L"[RecycleBin] no folder idlist");
         return;
     }
+    LOG(L"[RecycleBin] got pidl");
 
     SHChangeNotifyEntry entry{};
     entry.pidl = pidl;
@@ -28,6 +33,7 @@ void RecycleBin::Register(HWND hwnd, UINT notifyMsg) {
     m_notifyId = SHChangeNotifyRegister(
         hwnd, SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery,
         SHCNE_ALLEVENTS, notifyMsg, 1, &entry);
+    LOG(L"[RecycleBin] SHChangeNotifyRegister id=%u", m_notifyId);
     CoTaskMemFree(pidl);
 }
 
