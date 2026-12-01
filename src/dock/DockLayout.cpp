@@ -108,7 +108,7 @@ DockLayoutResult DockLayout::Compute(const std::vector<DockSlotInput>& inputs, f
 
         out.plateWidth = plateLen;
         out.plateHeight = plateThick;
-        out.plateX = (containerWidth - out.plateWidth) * 0.5f;
+        out.plateX = (containerWidth - out.plateWidth) * 0.5f + cfg.dockOffsetX;
         out.plateY = plateY;
 
         float cursorX = out.plateX + cfg.paddingX;
@@ -171,7 +171,7 @@ DockLayoutResult DockLayout::Compute(const std::vector<DockSlotInput>& inputs, f
     // ---- 左侧 / 右侧竖排 Dock ----
     const bool isLeft = (out.orientation == DockOrientation::Left);
     const float plateX = isLeft ? cfg.bottomMargin : (containerWidth - cfg.bottomMargin - plateThick);
-    const float plateY = (containerHeight - plateLen) * 0.5f;
+    const float plateY = (containerHeight - plateLen) * 0.5f + cfg.dockOffsetX;
     const float baselineX = isLeft ? (plateX + cfg.paddingY) : (plateX + plateThick - cfg.paddingY);
     const float indicatorX = isLeft ? (plateX + 3.2f) : (plateX + plateThick - 3.2f);
 

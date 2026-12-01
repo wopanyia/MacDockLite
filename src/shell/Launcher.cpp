@@ -475,3 +475,31 @@ bool Launcher::ToggleDesktopIcons(bool hide) {
     }
     return hide;  // 由调用方维护期望状态
 }
+
+bool Launcher::SetAutoStart(bool enable) {
+    constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    constexpr wchar_t kValueName[] = L"MacDockLite";
+
+    wchar_t exePath[MAX_PATH]{};
+    if (!GetModuleFileNameW(nullptr, exePath, MAX_PATH)) return false;
+
+    HKEY hKey = nullptr;
+    if (enable) {
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hKey,
+                            nullptr) != ERROR_SUCCESS) {
+            return false;
+        }
+        const std::wstring cmdLine = L"\"" + std::wstring(exePath) + L"\"";
+        const auto bytes = static_cast<DWORD>((cmdLine.size() + 1) * sizeof(wchar_t));
+        const LONG rc = RegSetValueExW(hKey, kValueName, 0, REG_SZ,
+                                       reinterpret_cast<const BYTE*>(cmdLine.c_str()), bytes);
+        RegCloseKey(hKey);
+        return rc == ERROR_SUCCESS;
+    }
+
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
+        RegDeleteValueW(hKey, kValueName);
+        RegCloseKey(hKey);
+    }
+    return true;
+}

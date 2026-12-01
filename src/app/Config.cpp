@@ -53,7 +53,9 @@ DockConfig CreateDefaultConfig() {
     AppendIfValid(cfg.pinned, L"终端", L"%LOCALAPPDATA%\\Microsoft\\WindowsApps\\wt.exe");
     AppendIfValid(cfg.pinned, L"备忘录 (记事本)", L"%WINDIR%\\System32\\notepad.exe");
     AppendIfValid(cfg.pinned, L"计算器", L"shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
-    // 系统设置不再作为固定项：Dock 已提供常驻「设置」按钮打开自身设置。
+    // 系统设置 + 任务管理器作为默认固定项（删除后可通过"重置配置"恢复）。
+    cfg.pinned.push_back({L"系统设置", L"ms-settings:", L"", L""});
+    AppendIfValid(cfg.pinned, L"任务管理器", L"%WINDIR%\\System32\\Taskmgr.exe");
 
     if (cfg.pinned.empty()) {
         cfg.pinned.push_back({L"访达 (资源管理器)", L"%WINDIR%\\explorer.exe", L"", L""});
@@ -66,6 +68,15 @@ DockConfig CreateDefaultConfig() {
 
 std::wstring DockConfig::ConfigPath() {
     return Str::RoamingDataDir() + L"\\config.json";
+}
+
+DockConfig DockConfig::ResetToDefault() {
+    const std::wstring path = ConfigPath();
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    DockConfig cfg = CreateDefaultConfig();
+    cfg.Save();
+    return cfg;
 }
 
 DockConfig DockConfig::LoadOrCreateDefault() {
@@ -118,12 +129,18 @@ DockConfig DockConfig::LoadOrCreateDefault() {
     if (cfg.indicatorStyle != L"dot" && cfg.indicatorStyle != L"pill" && cfg.indicatorStyle != L"none") {
         cfg.indicatorStyle = L"dot";
     }
+    cfg.indicatorColor = ReadStringOr(root, L"indicatorColor", cfg.indicatorColor);
+    if (cfg.indicatorColor != L"white" && cfg.indicatorColor != L"blue" &&
+        cfg.indicatorColor != L"green" && cfg.indicatorColor != L"red" && cfg.indicatorColor != L"orange") {
+        cfg.indicatorColor = L"white";
+    }
     cfg.useMacSystemIcons = ReadBoolOr(root, L"useMacSystemIcons", cfg.useMacSystemIcons);
 
     cfg.dockPosition = ReadStringOr(root, L"dockPosition", cfg.dockPosition);
     if (cfg.dockPosition != L"bottom" && cfg.dockPosition != L"left" && cfg.dockPosition != L"right") {
         cfg.dockPosition = L"bottom";
     }
+    cfg.dockOffsetX = ReadFloatOr(root, L"dockOffsetX", cfg.dockOffsetX, -2000.0f, 2000.0f);
     cfg.followMouseMonitor = ReadBoolOr(root, L"followMouseMonitor", cfg.followMouseMonitor);
     cfg.taskbarMode = ReadStringOr(root, L"taskbarMode", cfg.taskbarMode);
     if (cfg.taskbarMode != L"keep" && cfg.taskbarMode != L"hide" && cfg.taskbarMode != L"appbar") {
@@ -138,6 +155,7 @@ DockConfig DockConfig::LoadOrCreateDefault() {
     cfg.hideOnFullscreen = ReadBoolOr(root, L"hideOnFullscreen", cfg.hideOnFullscreen);
     cfg.lockDock = ReadBoolOr(root, L"lockDock", cfg.lockDock);
     cfg.hideDesktopIcons = ReadBoolOr(root, L"hideDesktopIcons", cfg.hideDesktopIcons);
+    cfg.autoStart = ReadBoolOr(root, L"autoStart", cfg.autoStart);
 
     if (root.HasKey(L"pinned")) {
         const auto val = root.Lookup(L"pinned");
@@ -186,9 +204,11 @@ bool DockConfig::Save() const {
 
     root.Insert(L"dockTheme", JsonValue::CreateStringValue(dockTheme));
     root.Insert(L"indicatorStyle", JsonValue::CreateStringValue(indicatorStyle));
+    root.Insert(L"indicatorColor", JsonValue::CreateStringValue(indicatorColor));
     root.Insert(L"useMacSystemIcons", JsonValue::CreateBooleanValue(useMacSystemIcons));
 
     root.Insert(L"dockPosition", JsonValue::CreateStringValue(dockPosition));
+    root.Insert(L"dockOffsetX", JsonValue::CreateNumberValue(dockOffsetX));
     root.Insert(L"followMouseMonitor", JsonValue::CreateBooleanValue(followMouseMonitor));
     root.Insert(L"taskbarMode", JsonValue::CreateStringValue(taskbarMode));
 
@@ -200,6 +220,7 @@ bool DockConfig::Save() const {
     root.Insert(L"hideOnFullscreen", JsonValue::CreateBooleanValue(hideOnFullscreen));
     root.Insert(L"lockDock", JsonValue::CreateBooleanValue(lockDock));
     root.Insert(L"hideDesktopIcons", JsonValue::CreateBooleanValue(hideDesktopIcons));
+    root.Insert(L"autoStart", JsonValue::CreateBooleanValue(autoStart));
 
     JsonArray arr;
     for (const auto& p : pinned) {

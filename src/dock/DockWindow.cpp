@@ -45,15 +45,20 @@ constexpr int kGlobalCmdSmartHide = 2004;
 constexpr int kGlobalCmdTaskbarBase = 2010;   // +0 keep / +1 appbar / +2 hide
 constexpr int kGlobalCmdThemeBase = 2020;     // +0..+4 五套皮肤
 constexpr int kGlobalCmdIndicatorBase = 2030; // +0 dot / +1 pill / +2 none
+constexpr int kGlobalCmdIndColorBase = 2035;  // +0 white / +1 blue / +2 green / +3 red / +4 orange
 constexpr int kGlobalCmdReload = 2040;
 constexpr int kGlobalCmdExit = 2041;
 constexpr int kGlobalCmdLockDock = 2050;
+constexpr int kGlobalCmdAutoStart = 2051;
+constexpr int kGlobalCmdReset = 2052;
 
 constexpr const wchar_t* kThemeIds[] = {L"sequoia_glass", L"obsidian_noir", L"pearl_frost", L"aurora_neon",
                                         L"minimal_float"};
 constexpr const wchar_t* kThemeNames[] = {L"冰晶玻璃", L"黑曜石", L"凝霜白", L"赛博极光", L"无底托悬浮"};
 constexpr const wchar_t* kIndicatorIds[] = {L"dot", L"pill", L"none"};
 constexpr const wchar_t* kIndicatorNames[] = {L"圆点", L"流光胶囊", L"不显示"};
+constexpr const wchar_t* kIndicatorColorIds[] = {L"white", L"blue", L"green", L"red", L"orange"};
+constexpr const wchar_t* kIndicatorColorNames[] = {L"白色", L"蓝色", L"绿色", L"红色", L"橙色"};
 
 float ComputeContainerThicknessDip(const DockConfig& cfg) {
     // 容器高度需要容纳鱼眼放大后的图标，额外 116 DIP 留给跳动与投影余量。
@@ -136,6 +141,7 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
     m_dragLayer = c.CreateContainerVisual();
     m_effects.Initialize(m_comp, m_dpiScale, m_theme);
     m_effects.SetIndicatorStyle(m_config.indicatorStyle);
+    m_effects.SetIndicatorColor(m_config.indicatorColor);
     LOG(L"[Create] effects initialized");
     m_tooltip.Initialize(m_comp, m_gfx, m_plate.HostBackdrop(), m_plate.BackdropSupported());
     LOG(L"[Create] tooltip initialized");
@@ -283,6 +289,7 @@ void DockWindow::RebuildPlate() {
     pm.stylePreset = m_config.dockTheme;
     m_plate.Rebuild(pm, m_theme.WithGlassOpacity(m_config.glassOpacity));
     m_effects.SetIndicatorStyle(m_config.indicatorStyle);
+    m_effects.SetIndicatorColor(m_config.indicatorColor);
 }
 
 IconBitmap DockWindow::ExtractItemIcon(const DockItemConfig& cfg, int extractPx) {
@@ -823,6 +830,7 @@ void DockWindow::CancelDrag() {
         m_dragPhase = DragPhase::None;
     }
     m_pressedIndex = -1;
+    m_dockDragging = false;
 }
 
 void DockWindow::SyncPinnedToConfig() {
@@ -1079,6 +1087,13 @@ void DockWindow::SetIndicatorStyle(const std::wstring& style) {
     Wake();
 }
 
+void DockWindow::SetIndicatorColor(const std::wstring& color) {
+    m_config.indicatorColor = color;
+    m_config.Save();
+    m_effects.SetIndicatorColor(color);
+    Wake();
+}
+
 void DockWindow::SetTaskbarMode(const std::wstring& mode) {
     m_config.taskbarMode = mode;
     m_config.Save();
@@ -1101,6 +1116,28 @@ void DockWindow::ToggleDesktopIcons() {
     m_config.hideDesktopIcons = !m_config.hideDesktopIcons;
     Launcher::ToggleDesktopIcons(m_config.hideDesktopIcons);
     m_config.Save();
+    Wake();
+}
+
+void DockWindow::ToggleAutoStart() {
+    m_config.autoStart = !m_config.autoStart;
+    Launcher::SetAutoStart(m_config.autoStart);
+    m_config.Save();
+}
+
+void DockWindow::ResetDock() {
+    CancelDrag();
+    m_contextMenu.Hide();
+    m_tooltip.HideImmediately();
+    m_config = DockConfig::ResetToDefault();
+    m_effects.SetIndicatorStyle(m_config.indicatorStyle);
+    m_effects.SetIndicatorColor(m_config.indicatorColor);
+    UpdateMonitorMetrics(m_monitor);
+    RebuildPlate();
+    RebuildVisuals();
+    ApplyTaskbarMode();
+    SyncRunningApps();
+    CheckOcclusion();
     Wake();
 }
 
@@ -1223,6 +1260,10 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
         menu.push_back({kGlobalCmdIndicatorBase + i, std::wstring(L"运行指示：") + kIndicatorNames[i], true,
                         m_config.indicatorStyle == kIndicatorIds[i], false, false});
     }
+    for (int i = 0; i < 5; ++i) {
+        menu.push_back({kGlobalCmdIndColorBase + i, std::wstring(L"运行指示颜色：") + kIndicatorColorNames[i],
+                        true, m_config.indicatorColor == kIndicatorColorIds[i], false, false});
+    }
     menu.insert(menu.end(), {
         ContextMenuItem::Separator(),
         {kGlobalCmdMagnify, L"鱼眼放大动效", true, m_config.magnification > 1.0f, false, false},
@@ -1230,6 +1271,7 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
         {kGlobalCmdFollowMouse, L"跟随鼠标切换屏幕", true, m_config.followMouseMonitor, false, false},
         {kGlobalCmdSmartHide, L"智能自动隐藏", true, m_config.smartHide, false, false},
         {kGlobalCmdLockDock, L"锁定 Dock（禁止增删移动）", true, m_config.lockDock, false, false},
+        {kGlobalCmdAutoStart, L"开机自动启动", true, m_config.autoStart, false, false},
         ContextMenuItem::Separator(),
         {kGlobalCmdTaskbarBase + 0, L"任务栏：保留原生任务栏", true, mode == TaskbarMode::Keep, false, false},
         {kGlobalCmdTaskbarBase + 1, L"任务栏：避让工作区 (AppBar)", true, mode == TaskbarMode::AppBar, false,
@@ -1238,6 +1280,7 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
          false},
         ContextMenuItem::Separator(),
         {kGlobalCmdReload, L"重新加载配置", true, false, false, false},
+        {kGlobalCmdReset, L"重置 Dock（恢复默认）", true, false, false, false},
         {kGlobalCmdExit, L"退出 MacDock Lite", true, false, true, false},
     });
 
@@ -1248,6 +1291,8 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
             SetDockTheme(kThemeIds[id - kGlobalCmdThemeBase]);
         } else if (id >= kGlobalCmdIndicatorBase && id < kGlobalCmdIndicatorBase + 3) {
             SetIndicatorStyle(kIndicatorIds[id - kGlobalCmdIndicatorBase]);
+        } else if (id >= kGlobalCmdIndColorBase && id < kGlobalCmdIndColorBase + 5) {
+            SetIndicatorColor(kIndicatorColorIds[id - kGlobalCmdIndColorBase]);
         } else if (id == kGlobalCmdMagnify) {
             m_config.magnification = (m_config.magnification > 1.0f) ? 1.0f : 1.65f;
             m_config.Save();
@@ -1265,6 +1310,8 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
             ToggleSmartHide();
         } else if (id == kGlobalCmdLockDock) {
             ToggleLockDock();
+        } else if (id == kGlobalCmdAutoStart) {
+            ToggleAutoStart();
         } else if (id == kGlobalCmdTaskbarBase + 0) {
             SetTaskbarMode(L"keep");
         } else if (id == kGlobalCmdTaskbarBase + 1) {
@@ -1273,6 +1320,8 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
             SetTaskbarMode(L"hide");
         } else if (id == kGlobalCmdReload) {
             ReloadConfig(DockConfig::LoadOrCreateDefault());
+        } else if (id == kGlobalCmdReset) {
+            ResetDock();
         } else if (id == kGlobalCmdExit) {
             m_taskbar.RestoreAll();
             PostQuitMessage(0);
@@ -1286,9 +1335,12 @@ bool DockWindow::Step(float dt) {
     bool animating = false;
 
     // 防止跨窗丢捕获或 WS_EX_NOACTIVATE 导致图标长期卡在半透明拖拽/按压状态。
-    if ((m_dragPhase == DragPhase::Active || m_pressedIndex >= 0) &&
+    if ((m_dragPhase == DragPhase::Active || m_pressedIndex >= 0 || m_dockDragging) &&
         (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
-        if (m_dragPhase == DragPhase::Active) {
+        if (m_dockDragging) {
+            m_dockDragging = false;
+            m_config.Save();
+        } else if (m_dragPhase == DragPhase::Active) {
             FinishDrag(false);
         } else {
             m_dragPhase = DragPhase::None;
@@ -1747,6 +1799,13 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 }
             } else if (m_dragPhase == DragPhase::Active) {
                 UpdateDrag(m_pointerDipX, m_pointerDipY);
+            } else if (m_dockDragging) {
+                const DockOrientation ori = DockLayout::ParseOrientation(m_config.dockPosition);
+                const bool vertical = (ori != DockOrientation::Bottom);
+                const float delta = (vertical ? (m_pointerDipY - m_dockDragStartDipY)
+                                              : (m_pointerDipX - m_dockDragStartDipX));
+                m_config.dockOffsetX = m_dockDragStartOffset + delta;
+                Wake();
             }
 
             Wake();
@@ -1776,6 +1835,16 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 m_dragPhase = DragPhase::Pending;
                 m_dragStartDipX = dipX;
                 m_dragStartDipY = dipY;
+            } else if (!m_config.lockDock) {
+                // 未命中图标：若落在底托空白区域内，则进入整栏拖动待定状态。
+                const bool inPlate = (dipX >= m_layout.plateX - 8.0f && dipX <= m_layout.plateX + m_layout.plateWidth + 8.0f &&
+                                      dipY >= m_layout.plateY - 8.0f && dipY <= m_layout.plateY + m_layout.plateHeight + 8.0f);
+                if (inPlate) {
+                    m_dockDragging = true;
+                    m_dockDragStartDipX = dipX;
+                    m_dockDragStartDipY = dipY;
+                    m_dockDragStartOffset = m_config.dockOffsetX;
+                }
             }
             Wake();
             return 0;
@@ -1784,6 +1853,7 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_LBUTTONUP: {
             const DragPhase phase = m_dragPhase;
             const int pressedIdx = m_pressedIndex;
+            const bool wasDockDragging = m_dockDragging;
             m_releasingCapture = true;
             if (GetCapture() == hwnd) ReleaseCapture();
             m_releasingCapture = false;
@@ -1792,6 +1862,15 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             ClientToScreen(hwnd, &pt);
             const float dipX = static_cast<float>(pt.x - m_windowLeftPx) / m_dpiScale;
             const float dipY = static_cast<float>(pt.y - m_windowTopPx) / m_dpiScale;
+
+            if (wasDockDragging) {
+                m_dockDragging = false;
+                m_config.Save();
+                m_dragPhase = DragPhase::None;
+                m_pressedIndex = -1;
+                Wake();
+                return 0;
+            }
 
             if (phase == DragPhase::Active) {
                 FinishDrag(true);
@@ -1853,6 +1932,12 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_CAPTURECHANGED:
             if (m_releasingCapture) return 0;
+            if (m_dockDragging) {
+                m_dockDragging = false;
+                m_config.Save();
+                Wake();
+                return 0;
+            }
             if (m_dragPhase == DragPhase::Active) {
                 CancelDrag();
                 Wake();

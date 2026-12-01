@@ -14,6 +14,7 @@ public:
     void RebuildResources(float dpiScale, const Theme& theme);
     void ApplyTheme(const Theme& theme);
     void SetIndicatorStyle(const std::wstring& style);
+    void SetIndicatorColor(const std::wstring& color);
 
     wuc::Visual Root() const { return m_root; }
     const wuc::CompositionSurfaceBrush& IndicatorBrush() const { return m_indicatorBrush; }
@@ -63,6 +64,7 @@ private:
     float m_dpiScale = 1.0f;
     Theme m_theme{};
     std::wstring m_indicatorStyle = L"dot";
+    std::wstring m_indicatorColor = L"white";
 
     wuc::ContainerVisual m_root{nullptr};
     wuc::CompositionDrawingSurface m_indicatorSurface{nullptr};

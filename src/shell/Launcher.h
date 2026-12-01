@@ -53,4 +53,7 @@ bool MoveFilesToRecycleBin(const std::vector<std::wstring>& paths, HWND ownerHwn
 // 切换桌面图标显示/隐藏，返回切换后的状态（true=已隐藏）。
 bool ToggleDesktopIcons(bool hide);
 
+// 设置/取消开机自动启动（写 HKCU\...\Run，值指向当前 exe 路径）。返回是否成功。
+bool SetAutoStart(bool enable);
+
 }  // namespace Launcher

@@ -36,10 +36,13 @@ struct DockConfig {
     // "sequoia_glass" | "obsidian_noir" | "pearl_frost" | "aurora_neon" | "minimal_float"
     std::wstring dockTheme = L"sequoia_glass";
     std::wstring indicatorStyle = L"dot";  // "dot" | "pill" | "none"
+    // "white" | "blue" | "green" | "red" | "orange"（运行指示点/胶囊颜色）
+    std::wstring indicatorColor = L"white";
     bool useMacSystemIcons = true;         // 系统内置图标自动替换为 1:1 macOS 原生高清图标
 
     // ---- 位置与原生任务栏联动 ----
     std::wstring dockPosition = L"bottom";  // "bottom" | "left" | "right"
+    float dockOffsetX = 0.0f;               // 底托主轴偏移（DIP，整栏拖动后持久化）
     bool followMouseMonitor = false;        // 多显示器随鼠标切换显示屏幕
     std::wstring taskbarMode = L"hide";     // "keep" | "hide" | "appbar"
 
@@ -52,10 +55,13 @@ struct DockConfig {
     bool hideOnFullscreen = true;     // 全屏游戏/视频自动隐藏
     bool lockDock = false;            // 锁定 Dock：禁止添加/删除/移动图标
     bool hideDesktopIcons = false;    // 桌面图标是否已隐藏（由桌面按钮切换）
+    bool autoStart = false;           // 开机自动启动
 
     std::vector<DockItemConfig> pinned;
 
     static std::wstring ConfigPath();
     static DockConfig LoadOrCreateDefault();
     bool Save() const;
+    // 删除现有配置并重新生成默认配置（用于"重置 Dock"）。
+    static DockConfig ResetToDefault();
 };

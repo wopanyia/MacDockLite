@@ -128,10 +128,13 @@ private:
     void ClearCustomIcon(const std::wstring& pinnedTarget);
     void SetDockTheme(const std::wstring& themeId);
     void SetIndicatorStyle(const std::wstring& style);
+    void SetIndicatorColor(const std::wstring& color);
     void SetTaskbarMode(const std::wstring& mode);
     void ToggleSmartHide();
     void ToggleLockDock();
     void ToggleDesktopIcons();
+    void ToggleAutoStart();
+    void ResetDock();
 
     void CreateTrayIcon();
     void RemoveTrayIcon();
@@ -206,6 +209,12 @@ private:
     // 外部 OLE 拖放状态
     bool m_extDropActive = false;
     bool m_extDropOverTrash = false;
+
+    // 整栏拖动状态（长按 Dock 空白处拖动整个底托）
+    bool m_dockDragging = false;
+    float m_dockDragStartDipX = 0.0f;
+    float m_dockDragStartDipY = 0.0f;
+    float m_dockDragStartOffset = 0.0f;
 
     // 智能隐藏 / 全屏避让状态
     bool m_occludedHide = false;

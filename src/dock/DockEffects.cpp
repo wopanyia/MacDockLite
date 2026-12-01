@@ -43,6 +43,25 @@ void DockEffects::SetIndicatorStyle(const std::wstring& style) {
     }
 }
 
+void DockEffects::SetIndicatorColor(const std::wstring& color) {
+    if (m_indicatorColor == color) return;
+    m_indicatorColor = color;
+    if (m_host && m_indicatorSurface) {
+        RenderIndicator();
+    }
+}
+
+namespace {
+// 解析运行指示点颜色；未识别的值回退到主题默认指示色。
+RgbaColor ResolveIndicatorColor(const std::wstring& id, const Theme& theme) {
+    if (id == L"blue") return {0, 122, 255, 255};
+    if (id == L"green") return {52, 199, 89, 255};
+    if (id == L"red") return {255, 59, 48, 255};
+    if (id == L"orange") return {255, 149, 0, 255};
+    return theme.indicator;  // "white" 或未知 -> 主题默认
+}
+}  // namespace
+
 void DockEffects::RenderIndicator() {
     const int wPx = std::max(16, static_cast<int>(std::lround(IndicatorWidthDip() * m_dpiScale)));
     const int hPx = std::max(10, static_cast<int>(std::lround(IndicatorHeightDip() * m_dpiScale)));
@@ -55,7 +74,7 @@ void DockEffects::RenderIndicator() {
 
     const float cx = wPx * 0.5f;
     const float cy = hPx * 0.5f;
-    const RgbaColor dot = m_theme.indicator;
+    const RgbaColor dot = ResolveIndicatorColor(m_indicatorColor, m_theme);
 
     m_host->Draw(m_indicatorSurface, wPx, hPx, [&](ID2D1DeviceContext* ctx) {
         if (m_indicatorStyle == L"none") {
@@ -65,12 +84,10 @@ void DockEffects::RenderIndicator() {
             const float pw = 11.5f * m_dpiScale;
             const float ph = 3.0f * m_dpiScale;
             winrt::com_ptr<ID2D1SolidColorBrush> glowB, coreB;
-            ctx->CreateSolidColorBrush(
-                m_theme.dark ? D2D1::ColorF(0.28f, 0.72f, 1.0f, 0.34f)
-                             : D2D1::ColorF(0.06f, 0.48f, 0.96f, 0.28f),
-                glowB.put());
-            ctx->CreateSolidColorBrush(
-                m_theme.dark ? D2D1::ColorF(0.76f, 0.92f, 1.0f, 0.96f) : dot.ToD2D(), coreB.put());
+            D2D1_COLOR_F glowCol = dot.ToD2D();
+            glowCol.a *= 0.34f;
+            ctx->CreateSolidColorBrush(glowCol, glowB.put());
+            ctx->CreateSolidColorBrush(dot.ToD2D(), coreB.put());
             ctx->FillRoundedRectangle(
                 D2D1::RoundedRect(D2D1::RectF(cx - pw * 0.60f, cy - ph * 0.78f, cx + pw * 0.60f, cy + ph * 0.78f),
                                   ph, ph),
