@@ -138,8 +138,10 @@ private:
     void ToggleAutoHideDock();
     void ResetDock();
 
-    // 整栏拖动边界钳制（保证底托不超出屏幕）
+    // 整栏位置边界钳制（保证底托不超出屏幕）
     void ClampDockOffsets();
+    // 方向键微调位置：0=左 1=右 2=上 3=下
+    void NudgeDockPosition(int dir);
 
     // 全局热键呼出
     void RegisterHotKey();
@@ -221,15 +223,16 @@ private:
     bool m_extDropActive = false;
     bool m_extDropOverTrash = false;
 
-    // 整栏拖动状态（长按 Dock 空白处拖动整个底托，或右键拖动）
-    bool m_dockDragging = false;
-    float m_dockDragStartDipX = 0.0f;
-    float m_dockDragStartDipY = 0.0f;
-    float m_dockDragStartOffset = 0.0f;
-    float m_dockDragStartOffsetY = 0.0f;
-    bool m_rightButtonDown = false;      // 右键按下（区分单击弹菜单 vs 拖动整栏）
+    // 右键（仅用于弹出菜单，不再支持拖动整栏）
+    bool m_rightButtonDown = false;
     float m_rightStartDipX = 0.0f;
     float m_rightStartDipY = 0.0f;
+
+    // 位置微调模式：方向键移动 Dock（dockMoveMode 开关打开时生效）
+    bool m_moveKeyDown[4] = {false, false, false, false};
+    float m_moveKeyHold[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float m_moveKeyRepeat[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float m_moveSaveTimer = 0.0f;
 
     // 智能隐藏 / 全屏避让状态
     bool m_occludedHide = false;
@@ -243,6 +246,8 @@ private:
     // 自动隐藏 + 快捷键呼出状态
     bool m_hotkeyRegistered = false;
     bool m_hotkeyRevealActive = false;  // 快捷键呼出后处于展示状态
-    float m_hotkeyRevealTimer = 0.0f;   // 呼出剩余时长（秒），鼠标停在 Dock 上时暂停
+    float m_hotkeyRevealTimer = 0.0f;   // 等待鼠标到达 Dock 的剩余时长（秒）
+    bool m_hotkeyRevealEngaged = false; // 鼠标已经到达过 Dock：此后由鼠标进出决定显隐
+    float m_hotkeyRevealLeaveSec = 0.0f;// 鼠标离开 Dock 后的收起延迟计时
     bool m_recordingHotkey = false;     // 正在录制快捷键
 };

@@ -36,7 +36,7 @@ public:
     ContextMenuWindow& operator=(const ContextMenuWindow&) = delete;
     ~ContextMenuWindow();
 
-    void Initialize(HINSTANCE hInst, CompositionHost& host, GraphicsDevice& gfx, bool noActivate = false);
+    void Initialize(HINSTANCE hInst, CompositionHost& host, GraphicsDevice& gfx);
     void Show(int anchorScreenX, int anchorScreenY, const std::vector<ContextMenuItem>& items,
               const Theme& theme, float dpiScale, SelectCallback onSelect);
     void Hide();
@@ -56,8 +56,11 @@ private:
     void RedrawContent();
     int HitTestItem(float dipX, float dipY) const;
     void ActivateItem(int index);
-    void OpenSubmenu(int index);   // 悬停父项时在右侧展开二级菜单
-    void CloseSubmenu();           // 关闭子菜单
+    // 二级菜单采用「原地钻取」：同一窗口内把内容替换为子项（首行加「‹ 返回」），
+    // 避免两个窗口互相抢焦点导致一级菜单消失、二级菜单点不中。
+    void ShowItems(const std::vector<ContextMenuItem>& items);
+    void DrillDown(int index);
+    bool GoBack();
 
     HINSTANCE m_hInst = nullptr;
     CompositionHost* m_host = nullptr;
@@ -92,7 +95,8 @@ private:
     int m_hoverIndex = -1;
     SelectCallback m_onSelect;
 
-    // 二级子菜单（复用同一窗口类，独立实例）
-    std::unique_ptr<ContextMenuWindow> m_submenu;
-    int m_openSubmenuIndex = -1;  // 当前展开子菜单的父项索引
+    // 二级菜单钻取栈：每一层保存上一级的完整菜单项
+    std::vector<std::vector<ContextMenuItem>> m_stack;
+    int m_anchorX = 0;  // 初始锚点（屏幕坐标），钻取时沿用，菜单以同一点展开
+    int m_anchorY = 0;
 };

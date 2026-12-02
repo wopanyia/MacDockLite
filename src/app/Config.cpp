@@ -158,6 +158,7 @@ DockConfig DockConfig::LoadOrCreateDefault() {
     cfg.hideDesktopIcons = ReadBoolOr(root, L"hideDesktopIcons", cfg.hideDesktopIcons);
     cfg.autoStart = ReadBoolOr(root, L"autoStart", cfg.autoStart);
     cfg.autoHideDock = ReadBoolOr(root, L"autoHideDock", cfg.autoHideDock);
+    cfg.dockMoveMode = ReadBoolOr(root, L"dockMoveMode", cfg.dockMoveMode);
 
     cfg.hotkeyModifiers = static_cast<unsigned int>(
         ReadFloatOr(root, L"hotkeyModifiers", static_cast<float>(cfg.hotkeyModifiers), 0.0f, 0xFFFF));
@@ -245,6 +246,7 @@ bool DockConfig::Save() const {
     root.Insert(L"hideDesktopIcons", JsonValue::CreateBooleanValue(hideDesktopIcons));
     root.Insert(L"autoStart", JsonValue::CreateBooleanValue(autoStart));
     root.Insert(L"autoHideDock", JsonValue::CreateBooleanValue(autoHideDock));
+    root.Insert(L"dockMoveMode", JsonValue::CreateBooleanValue(dockMoveMode));
 
     root.Insert(L"hotkeyModifiers", JsonValue::CreateNumberValue(hotkeyModifiers));
     root.Insert(L"hotkeyKey", JsonValue::CreateNumberValue(hotkeyKey));

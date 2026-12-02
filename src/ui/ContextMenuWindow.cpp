@@ -21,6 +21,7 @@ constexpr float kPadXDip = 5.0f;
 constexpr float kRowHeightDip = 27.0f;
 constexpr float kSepHeightDip = 9.0f;
 constexpr float kCheckColDip = 18.0f;
+constexpr int kBackItemId = -1000;  // 二级菜单「‹ 返回」行
 
 }  // namespace
 
@@ -28,8 +29,7 @@ ContextMenuWindow::~ContextMenuWindow() {
     if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
-void ContextMenuWindow::Initialize(HINSTANCE hInst, CompositionHost& host, GraphicsDevice& gfx,
-                                    bool noActivate) {
+void ContextMenuWindow::Initialize(HINSTANCE hInst, CompositionHost& host, GraphicsDevice& gfx) {
     m_hInst = hInst;
     m_host = &host;
     m_gfx = &gfx;
@@ -42,8 +42,7 @@ void ContextMenuWindow::Initialize(HINSTANCE hInst, CompositionHost& host, Graph
     wc.lpszClassName = kMenuClass;
     RegisterClassExW(&wc);
 
-    const DWORD exStyle = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST |
-                          (noActivate ? WS_EX_NOACTIVATE : 0);
+    const DWORD exStyle = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
     m_hwnd = CreateWindowExW(exStyle, kMenuClass, L"MacDockMenu", WS_POPUP, 0, 0, 100, 100, nullptr,
                              nullptr, hInst, this);
     if (!m_hwnd) winrt::throw_last_error();
@@ -115,10 +114,22 @@ void ContextMenuWindow::Show(int anchorScreenX, int anchorScreenY,
                              float dpiScale, SelectCallback onSelect) {
     if (!m_hwnd || !m_gfx || items.empty()) return;
 
-    m_items = items;
     m_theme = theme;
     m_dpiScale = std::max(1.0f, dpiScale);
     m_onSelect = std::move(onSelect);
+    m_stack.clear();
+    m_anchorX = anchorScreenX;
+    m_anchorY = anchorScreenY;
+    ShowItems(items);
+}
+
+void ContextMenuWindow::ShowItems(const std::vector<ContextMenuItem>& items) {
+    if (!m_hwnd || !m_gfx || items.empty()) return;
+
+    const int anchorScreenX = m_anchorX;
+    const int anchorScreenY = m_anchorY;
+
+    m_items = items;
     m_hoverIndex = -1;
 
     // 创建与当前 DPI 匹配的文字排版格式（支持超长标题省略号裁剪）
@@ -212,15 +223,10 @@ void ContextMenuWindow::Show(int anchorScreenX, int anchorScreenY,
 }
 
 void ContextMenuWindow::Hide() {
-    if (!m_visible) {
-        // 即使主菜单已隐藏，也要确保子菜单关闭（避免悬停遗留）。
-        if (m_submenu && m_submenu->IsVisible()) m_submenu->Hide();
-        m_openSubmenuIndex = -1;
-        return;
-    }
+    if (!m_visible) return;
     m_visible = false;
     m_hoverIndex = -1;
-    CloseSubmenu();
+    m_stack.clear();
     ShowWindow(m_hwnd, SW_HIDE);
 }
 
@@ -391,9 +397,13 @@ int ContextMenuWindow::HitTestItem(float dipX, float dipY) const {
 void ContextMenuWindow::ActivateItem(int index) {
     if (index < 0 || static_cast<size_t>(index) >= m_items.size()) return;
     if (m_items[index].separator || !m_items[index].enabled) return;
+    if (m_items[index].id == kBackItemId) {
+        GoBack();
+        return;
+    }
     if (!m_items[index].children.empty()) {
-        // 父项：点击等同于展开子菜单（悬停已展开，这里兜底）。
-        OpenSubmenu(index);
+        // 父项：进入下一级（同一窗口内替换内容）。
+        DrillDown(index);
         return;
     }
     const int id = m_items[index].id;
@@ -402,41 +412,38 @@ void ContextMenuWindow::ActivateItem(int index) {
     if (cb) cb(id);
 }
 
-void ContextMenuWindow::OpenSubmenu(int index) {
+void ContextMenuWindow::DrillDown(int index) {
     if (index < 0 || static_cast<size_t>(index) >= m_items.size()) return;
     const auto& parent = m_items[index];
     if (parent.children.empty()) return;
 
-    if (!m_submenu) {
-        m_submenu = std::make_unique<ContextMenuWindow>();
-        if (m_hInst && m_host && m_gfx) {
-            m_submenu->Initialize(m_hInst, *m_host, *m_gfx, /*noActivate=*/true);
-        }
-    }
-    if (!m_submenu) return;
+    std::vector<ContextMenuItem> next;
+    next.reserve(parent.children.size() + 2);
 
-    // 锚点：父项右侧、垂直居中对齐。
-    const float rowTop = m_itemRects[index].topDip;
-    const float rowBottom = m_itemRects[index].bottomDip;
-    const float padPx = std::round(m_shadowPadDip * m_dpiScale);
+    ContextMenuItem back;
+    back.id = kBackItemId;
+    back.label = L"‹ 返回";
+    next.push_back(std::move(back));
 
-    RECT rc{};
-    GetWindowRect(m_hwnd, &rc);
-    const int anchorX = rc.right - static_cast<int>(padPx);
-    const int anchorY = rc.top + static_cast<int>(padPx) +
-                        static_cast<int>(std::round((rowTop + rowBottom) * 0.5f * m_dpiScale));
+    ContextMenuItem header;
+    header.id = kBackItemId;
+    header.label = parent.label;
+    header.enabled = false;
+    next.push_back(std::move(header));
+    next.push_back(ContextMenuItem::Separator());
 
-    m_openSubmenuIndex = index;
-    // 子菜单项被选中后，同时关闭主菜单（级联）。
-    m_submenu->Show(anchorX, anchorY, parent.children, m_theme, m_dpiScale, [this](int id) {
-        Hide();
-        if (m_onSelect) m_onSelect(id);
-    });
+    for (const auto& child : parent.children) next.push_back(child);
+
+    m_stack.push_back(m_items);
+    ShowItems(next);
 }
 
-void ContextMenuWindow::CloseSubmenu() {
-    if (m_submenu) m_submenu->Hide();
-    m_openSubmenuIndex = -1;
+bool ContextMenuWindow::GoBack() {
+    if (m_stack.empty()) return false;
+    std::vector<ContextMenuItem> prev = std::move(m_stack.back());
+    m_stack.pop_back();
+    ShowItems(prev);
+    return true;
 }
 
 LRESULT CALLBACK ContextMenuWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -455,10 +462,7 @@ LRESULT ContextMenuWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
     switch (msg) {
         case WM_ACTIVATE:
             if (LOWORD(wParam) == WA_INACTIVE) {
-                // 若焦点转移到子菜单窗口，则不隐藏主菜单。
-                HWND fg = GetForegroundWindow();
-                const bool focusOnSubmenu = m_submenu && fg == m_submenu->m_hwnd;
-                if (!focusOnSubmenu) Hide();
+                Hide();
             }
             return 0;
 
@@ -471,13 +475,6 @@ LRESULT ContextMenuWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             if (hit != m_hoverIndex) {
                 m_hoverIndex = hit;
                 RedrawContent();
-            }
-            // 悬停父项展开子菜单；移到其它项则关闭。
-            if (hit >= 0 && static_cast<size_t>(hit) < m_items.size() &&
-                !m_items[hit].children.empty() && m_items[hit].enabled) {
-                if (m_openSubmenuIndex != hit) OpenSubmenu(hit);
-            } else if (m_openSubmenuIndex >= 0 && hit != m_openSubmenuIndex) {
-                CloseSubmenu();
             }
             return 0;
         }
@@ -503,7 +500,11 @@ LRESULT ContextMenuWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
+                if (GoBack()) return 0;
                 Hide();
+                return 0;
+            }
+            if (wParam == VK_LEFT && GoBack()) {
                 return 0;
             }
             if (wParam == VK_DOWN || wParam == VK_UP) {
@@ -518,6 +519,12 @@ LRESULT ContextMenuWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         break;
                     }
                 }
+                return 0;
+            }
+            if (wParam == VK_RIGHT && m_hoverIndex >= 0 &&
+                static_cast<size_t>(m_hoverIndex) < m_items.size() &&
+                !m_items[m_hoverIndex].children.empty()) {
+                DrillDown(m_hoverIndex);
                 return 0;
             }
             if (wParam == VK_RETURN && m_hoverIndex >= 0) {

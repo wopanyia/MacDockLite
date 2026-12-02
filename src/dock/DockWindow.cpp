@@ -54,6 +54,7 @@ constexpr int kGlobalCmdReset = 2052;
 constexpr int kGlobalCmdAutoHideDock = 2053;
 constexpr int kGlobalCmdRecordHotkey = 2054;
 constexpr int kGlobalCmdToggleHotkey = 2055;
+constexpr int kGlobalCmdDockMoveMode = 2056;
 
 constexpr int kHotkeyIdBase = 1;
 
@@ -413,6 +414,30 @@ void DockWindow::ClampDockOffsets() {
         const float maxPerp = std::max(minPerp, cw - m_config.bottomMargin - plateThick);
         m_config.dockOffsetY = std::clamp(m_config.dockOffsetY, minPerp, maxPerp);
     }
+}
+
+void DockWindow::NudgeDockPosition(int dir) {
+    // dir: 0=左 1=右 2=上 3=下。按方向键一次移动固定步长（DIP），实时钳制在可视范围内。
+    constexpr float kStep = 6.0f;
+    const DockOrientation ori = DockLayout::ParseOrientation(m_config.dockPosition);
+    if (ori == DockOrientation::Bottom) {
+        if (dir == 0) m_config.dockOffsetX -= kStep;
+        else if (dir == 1) m_config.dockOffsetX += kStep;
+        else if (dir == 2) m_config.dockOffsetY += kStep;  // 上：远离屏幕底边
+        else m_config.dockOffsetY -= kStep;
+    } else {
+        // 竖排：主轴是竖直方向（dockOffsetX 向下为正），副轴是水平方向。
+        if (dir == 2) m_config.dockOffsetX -= kStep;
+        else if (dir == 3) m_config.dockOffsetX += kStep;
+        else if (ori == DockOrientation::Left) {
+            if (dir == 1) m_config.dockOffsetY += kStep;  // 右：远离左边
+            else m_config.dockOffsetY -= kStep;
+        } else {
+            if (dir == 0) m_config.dockOffsetY += kStep;  // 左：远离右边
+            else m_config.dockOffsetY -= kStep;
+        }
+    }
+    ClampDockOffsets();
 }
 
 void DockWindow::ApplyTaskbarMode() {
@@ -1019,7 +1044,6 @@ void DockWindow::CancelDrag() {
         m_dragPhase = DragPhase::None;
     }
     m_pressedIndex = -1;
-    m_dockDragging = false;
 }
 
 void DockWindow::SyncPinnedToConfig() {
@@ -1534,6 +1558,8 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
         {kGlobalCmdSmartHide, L"智能自动隐藏", true, m_config.smartHide, false, false},
         {kGlobalCmdAutoHideDock, L"自动隐藏 Dock（触边/快捷键呼出）", true, m_config.autoHideDock, false, false},
         {kGlobalCmdToggleHotkey, L"启用快捷键呼出 Dock", true, m_config.hotkeyEnabled, false, false},
+        {kGlobalCmdDockMoveMode, L"Dock 位置微调（方向键移动，用完请关闭）", true, m_config.dockMoveMode,
+         false, false},
         {kGlobalCmdLockDock, L"锁定 Dock（禁止增删移动）", true, m_config.lockDock, false, false},
         {kGlobalCmdAutoStart, L"开机自动启动", true, m_config.autoStart, false, false},
     };
@@ -1594,6 +1620,15 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
             RegisterHotKey();
         } else if (id == kGlobalCmdRecordHotkey) {
             BeginHotkeyRecord();
+        } else if (id == kGlobalCmdDockMoveMode) {
+            m_config.dockMoveMode = !m_config.dockMoveMode;
+            m_config.Save();
+            for (int k = 0; k < 4; ++k) {
+                m_moveKeyDown[k] = false;
+                m_moveKeyHold[k] = 0.0f;
+                m_moveKeyRepeat[k] = 0.0f;
+            }
+            Wake();
         } else if (id == kGlobalCmdLockDock) {
             ToggleLockDock();
         } else if (id == kGlobalCmdAutoStart) {
@@ -1621,12 +1656,9 @@ bool DockWindow::Step(float dt) {
     bool animating = false;
 
     // 防止跨窗丢捕获或 WS_EX_NOACTIVATE 导致图标长期卡在半透明拖拽/按压状态。
-    if ((m_dragPhase == DragPhase::Active || m_pressedIndex >= 0 || m_dockDragging) &&
+    if ((m_dragPhase == DragPhase::Active || m_pressedIndex >= 0) &&
         (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
-        if (m_dockDragging) {
-            m_dockDragging = false;
-            m_config.Save();
-        } else if (m_dragPhase == DragPhase::Active) {
+        if (m_dragPhase == DragPhase::Active) {
             FinishDrag(false);
         } else {
             m_dragPhase = DragPhase::None;
@@ -1694,29 +1726,105 @@ bool DockWindow::Step(float dt) {
     // 1. 隐藏 / 唤出状态机（智能隐藏遮挡 + 自动隐藏模式 + 快捷键呼出）
     const bool interactiveBusy = m_dragPhase == DragPhase::Active || m_extDropActive || m_contextMenu.IsVisible();
 
-    // 自动隐藏模式：Dock 贴边收起，鼠标触边或快捷键唤出。
-    if (m_config.autoHideDock) {
-        // 快捷键呼出倒计时：鼠标停在 Dock 上时暂停计时（保持显示）。
-        if (m_hotkeyRevealActive) {
-            if (m_pointerInside) {
-                m_hotkeyRevealTimer = m_config.hotkeyShowSeconds;  // 悬停刷新
-            } else if (m_hotkeyRevealTimer > 0.0f) {
-                m_hotkeyRevealTimer -= dt;
-                if (m_hotkeyRevealTimer <= 0.0f) {
-                    m_hotkeyRevealActive = false;
-                    m_hotkeyRevealTimer = 0.0f;
-                } else {
-                    animating = true;
-                }
+    // 快捷键呼出：两阶段状态机（两种隐藏模式通用）。
+    //   阶段一「等待鼠标」：hotkeyShowSeconds 秒内鼠标没到 Dock，自动收起；
+    //   阶段二「已接管」：鼠标到过 Dock 后一直显示，鼠标离开才（短暂延迟）收起。
+    if (m_hotkeyRevealActive) {
+        if (m_pointerInside || interactiveBusy) {
+            m_hotkeyRevealEngaged = true;
+            m_hotkeyRevealLeaveSec = 0.0f;
+            m_hotkeyRevealTimer = std::max(0.0f, m_config.hotkeyShowSeconds);
+        } else if (m_hotkeyRevealEngaged) {
+            m_hotkeyRevealLeaveSec += dt;
+            if (m_hotkeyRevealLeaveSec >= 0.20f) {
+                m_hotkeyRevealActive = false;
+                m_hotkeyRevealEngaged = false;
+                m_hotkeyRevealLeaveSec = 0.0f;
+            } else {
+                animating = true;
+            }
+        } else {
+            m_hotkeyRevealTimer -= dt;
+            if (m_hotkeyRevealTimer <= 0.0f) {
+                m_hotkeyRevealTimer = 0.0f;
+                m_hotkeyRevealActive = false;
+            } else {
+                animating = true;
             }
         }
+    }
+
+    // 方向键微调位置（设置里开启后生效）。
+    if (m_config.dockMoveMode) {
+        animating = true;  // 保持渲染循环，确保按键轮询持续进行
+        const int vks[4] = {VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN};
+        bool moved = false;
+        for (int k = 0; k < 4; ++k) {
+            const bool down = (GetAsyncKeyState(vks[k]) & 0x8000) != 0;
+            if (!down) {
+                m_moveKeyDown[k] = false;
+                m_moveKeyHold[k] = 0.0f;
+                m_moveKeyRepeat[k] = 0.0f;
+                continue;
+            }
+            bool fire = false;
+            if (!m_moveKeyDown[k]) {
+                m_moveKeyDown[k] = true;
+                m_moveKeyHold[k] = 0.0f;
+                m_moveKeyRepeat[k] = 0.0f;
+                fire = true;
+            } else {
+                m_moveKeyHold[k] += dt;
+                if (m_moveKeyHold[k] >= 0.34f) {  // 长按后连发
+                    m_moveKeyRepeat[k] += dt;
+                    if (m_moveKeyRepeat[k] >= 0.05f) {
+                        m_moveKeyRepeat[k] = 0.0f;
+                        fire = true;
+                    }
+                }
+            }
+            if (fire) {
+                NudgeDockPosition(k);
+                moved = true;
+            }
+        }
+        if (moved) {
+            m_moveSaveTimer = 0.5f;
+            Wake();
+        } else if (m_moveSaveTimer > 0.0f) {
+            m_moveSaveTimer -= dt;
+            if (m_moveSaveTimer <= 0.0f) {
+                m_moveSaveTimer = 0.0f;
+                m_config.Save();
+            } else {
+                animating = true;
+            }
+        }
+    } else {
+        for (int k = 0; k < 4; ++k) {
+            m_moveKeyDown[k] = false;
+            m_moveKeyHold[k] = 0.0f;
+            m_moveKeyRepeat[k] = 0.0f;
+        }
+        if (m_moveSaveTimer > 0.0f) {
+            m_moveSaveTimer -= dt;
+            if (m_moveSaveTimer <= 0.0f) {
+                m_moveSaveTimer = 0.0f;
+                m_config.Save();
+            }
+        }
+    }
+
+    // 自动隐藏模式：Dock 贴边收起，鼠标触边或快捷键唤出。
+    if (m_config.autoHideDock) {
         // 触边唤出：鼠标贴近停靠边缘即显示（与智能隐藏触边逻辑一致）。
         const bool edgeHover = m_pointerInside;
         const bool wantShow = m_hotkeyRevealActive || edgeHover || interactiveBusy;
         m_hideProgress.target = wantShow ? 0.0f : 1.0f;
     } else {
         // 非自动隐藏：沿用智能隐藏 / 触边唤出状态机。
-        const bool keepVisible = !m_occludedHide || m_revealActive || interactiveBusy;
+        const bool keepVisible =
+            !m_occludedHide || m_revealActive || interactiveBusy || m_hotkeyRevealActive;
 
         if (m_occludedHide && !m_revealActive && m_revealPending) {
             m_revealHoldSec += dt;
@@ -1730,7 +1838,9 @@ bool DockWindow::Step(float dt) {
             }
         }
 
-        if (m_occludedHide && m_revealActive && !m_pointerInside && !interactiveBusy) {
+        // 注意：快捷键呼出期间不要被「鼠标离开」冷却收回，否则鼠标还没走到 Dock 就消失了。
+        if (m_occludedHide && m_revealActive && !m_pointerInside && !interactiveBusy &&
+            !m_hotkeyRevealActive) {
             m_hideCooldownSec += dt;
             if (m_hideCooldownSec >= 0.32f) {
                 m_revealActive = false;
@@ -2070,15 +2180,11 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             return 0;
         case WM_HOTKEY:
             if (wParam == kHotkeyIdBase) {
-                // 快捷键呼出 Dock：激活展示并开始倒计时。
+                // 快捷键呼出 Dock：进入「等待鼠标」阶段，hotkeyShowSeconds 内鼠标到达即由鼠标接管。
                 m_hotkeyRevealActive = true;
-                m_hotkeyRevealTimer = m_config.hotkeyShowSeconds;
-                // 同时唤出被「智能隐藏」收起的 Dock（非自动隐藏模式下也生效）。
-                if (m_occludedHide || m_fullscreenActive) {
-                    m_revealActive = true;
-                    m_revealPending = false;
-                    m_revealHoldSec = 0.0f;
-                }
+                m_hotkeyRevealEngaged = false;
+                m_hotkeyRevealLeaveSec = 0.0f;
+                m_hotkeyRevealTimer = std::max(1.0f, m_config.hotkeyShowSeconds);
                 Wake();
                 return 0;
             }
@@ -2164,54 +2270,6 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 }
             } else if (m_dragPhase == DragPhase::Active) {
                 UpdateDrag(m_pointerDipX, m_pointerDipY);
-            } else if (m_rightButtonDown && !m_config.lockDock) {
-                // 右键按住并拖动：移动整个 Dock（超过阈值才进入拖动，避免与右键单击弹菜单冲突）。
-                const float dx = m_pointerDipX - m_rightStartDipX;
-                const float dy = m_pointerDipY - m_rightStartDipY;
-                if (!m_dockDragging && dx * dx + dy * dy >= 36.0f) {
-                    m_dockDragging = true;
-                    // 以「进入拖动时的鼠标位置」为基准，避免越过阈值瞬间 Dock 跳变 6px。
-                    m_dockDragStartDipX = m_pointerDipX;
-                    m_dockDragStartDipY = m_pointerDipY;
-                    m_dockDragStartOffset = m_config.dockOffsetX;
-                    m_dockDragStartOffsetY = m_config.dockOffsetY;
-                }
-                if (m_dockDragging) {
-                    const DockOrientation ori = DockLayout::ParseOrientation(m_config.dockPosition);
-                    const bool vertical = (ori != DockOrientation::Bottom);
-                    const float deltaAxis = (vertical ? (m_pointerDipY - m_dockDragStartDipY)
-                                                      : (m_pointerDipX - m_dockDragStartDipX));
-                    float deltaPerp = 0.0f;
-                    if (ori == DockOrientation::Bottom) {
-                        deltaPerp = m_dockDragStartDipY - m_pointerDipY;
-                    } else if (ori == DockOrientation::Left) {
-                        deltaPerp = m_pointerDipX - m_dockDragStartDipX;
-                    } else {
-                        deltaPerp = m_dockDragStartDipX - m_pointerDipX;
-                    }
-                    m_config.dockOffsetX = m_dockDragStartOffset + deltaAxis;
-                    m_config.dockOffsetY = m_dockDragStartOffsetY + deltaPerp;
-                    ClampDockOffsets();
-                    Wake();
-                }
-            } else if (m_dockDragging) {
-                // 左键空白区整栏拖动（保留原逻辑）
-                const DockOrientation ori = DockLayout::ParseOrientation(m_config.dockPosition);
-                const bool vertical = (ori != DockOrientation::Bottom);
-                const float deltaAxis = (vertical ? (m_pointerDipY - m_dockDragStartDipY)
-                                                  : (m_pointerDipX - m_dockDragStartDipX));
-                float deltaPerp = 0.0f;
-                if (ori == DockOrientation::Bottom) {
-                    deltaPerp = m_dockDragStartDipY - m_pointerDipY;
-                } else if (ori == DockOrientation::Left) {
-                    deltaPerp = m_pointerDipX - m_dockDragStartDipX;
-                } else {
-                    deltaPerp = m_dockDragStartDipX - m_pointerDipX;
-                }
-                m_config.dockOffsetX = m_dockDragStartOffset + deltaAxis;
-                m_config.dockOffsetY = m_dockDragStartOffsetY + deltaPerp;
-                ClampDockOffsets();
-                Wake();
             }
 
             Wake();
@@ -2241,17 +2299,6 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 m_dragPhase = DragPhase::Pending;
                 m_dragStartDipX = dipX;
                 m_dragStartDipY = dipY;
-            } else if (!m_config.lockDock) {
-                // 未命中图标：若落在底托空白区域内，则进入整栏拖动待定状态。
-                const bool inPlate = (dipX >= m_layout.plateX - 8.0f && dipX <= m_layout.plateX + m_layout.plateWidth + 8.0f &&
-                                      dipY >= m_layout.plateY - 8.0f && dipY <= m_layout.plateY + m_layout.plateHeight + 8.0f);
-                if (inPlate) {
-                    m_dockDragging = true;
-                    m_dockDragStartDipX = dipX;
-                    m_dockDragStartDipY = dipY;
-                    m_dockDragStartOffset = m_config.dockOffsetX;
-                    m_dockDragStartOffsetY = m_config.dockOffsetY;
-                }
             }
             Wake();
             return 0;
@@ -2260,7 +2307,6 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_LBUTTONUP: {
             const DragPhase phase = m_dragPhase;
             const int pressedIdx = m_pressedIndex;
-            const bool wasDockDragging = m_dockDragging;
             m_releasingCapture = true;
             if (GetCapture() == hwnd) ReleaseCapture();
             m_releasingCapture = false;
@@ -2269,15 +2315,6 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             ClientToScreen(hwnd, &pt);
             const float dipX = static_cast<float>(pt.x - m_windowLeftPx) / m_dpiScale;
             const float dipY = static_cast<float>(pt.y - m_windowTopPx) / m_dpiScale;
-
-            if (wasDockDragging) {
-                m_dockDragging = false;
-                m_config.Save();
-                m_dragPhase = DragPhase::None;
-                m_pressedIndex = -1;
-                Wake();
-                return 0;
-            }
 
             if (phase == DragPhase::Active) {
                 FinishDrag(true);
@@ -2339,13 +2376,6 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_CAPTURECHANGED:
             if (m_releasingCapture) return 0;
-            if (m_dockDragging) {
-                m_dockDragging = false;
-                m_config.Save();
-                m_rightButtonDown = false;
-                Wake();
-                return 0;
-            }
             m_rightButtonDown = false;
             if (m_dragPhase == DragPhase::Active) {
                 CancelDrag();
@@ -2369,19 +2399,11 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         }
 
         case WM_RBUTTONUP: {
-            const bool wasDraggingDock = m_dockDragging;
             const bool wasRightDown = m_rightButtonDown;
             m_rightButtonDown = false;
             m_releasingCapture = true;
             if (GetCapture() == hwnd) ReleaseCapture();
             m_releasingCapture = false;
-
-            if (wasDraggingDock) {
-                m_dockDragging = false;
-                m_config.Save();
-                Wake();
-                return 0;
-            }
 
             if (wasRightDown && m_dragPhase == DragPhase::None) {
                 POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
