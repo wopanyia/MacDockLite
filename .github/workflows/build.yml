@@ -11,12 +11,24 @@ permissions:
 jobs:
   build:
     runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            expect: x64
+            suffix: win64
+            exe: MacDockLite.exe
+          - arch: Win32
+            expect: x86
+            suffix: win32
+            exe: MacDockLite-x86.exe
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Configure (MSVC x64)
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+      - name: Configure (MSVC ${{ matrix.arch }})
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A ${{ matrix.arch }}
 
       - name: Build Release
         run: cmake --build build --config Release --parallel
@@ -25,15 +37,40 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build/Release/MacDockLite.exe dist/MacDockLite.exe
-          Get-Item dist/MacDockLite.exe | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,2)}}
+          Copy-Item build/Release/MacDockLite.exe "dist/${{ matrix.exe }}"
+          Get-Item "dist/${{ matrix.exe }}" | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,2)}}
+
+      - name: Verify architecture
+        shell: pwsh
+        run: |
+          $bytes = [System.IO.File]::ReadAllBytes("dist/${{ matrix.exe }}")
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+          $name = switch ($machine) { 0x8664 { 'x64' } 0x014c { 'x86' } default { "0x{0:X4}" -f $machine } }
+          Write-Host "PE machine = $name"
+          if ($name -ne '${{ matrix.expect }}') { throw "架构不匹配：期望 ${{ matrix.expect }}，实际 $name" }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MacDockLite-win64
-          path: dist/MacDockLite.exe
+          name: MacDockLite-${{ matrix.suffix }}
+          path: dist/${{ matrix.exe }}
           if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: windows-2022
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: MacDockLite-*
+          path: dist
+          merge-multiple: true
+
+      - name: List files
+        shell: pwsh
+        run: Get-ChildItem dist
 
       - name: Publish release
         if: github.ref == 'refs/heads/main'
@@ -42,8 +79,11 @@ jobs:
           tag_name: v1.0.${{ github.run_number }}
           name: MacDock Lite v1.0.${{ github.run_number }}
           body: |
-            自动构建产物（Windows x64，静态 CRT，单文件绿色版）。
+            自动构建产物（静态 CRT，单文件绿色版）：
+            - `MacDockLite.exe` — 64 位（x64 / ARM64 系统的 WoW64 亦可运行）
+            - `MacDockLite-x86.exe` — 32 位（x86 系统专用，也可在 64 位 Windows 上运行）
+
             源码提交：${{ github.sha }}
-          files: dist/MacDockLite.exe
+          files: dist/*
           draft: false
           prerelease: false
