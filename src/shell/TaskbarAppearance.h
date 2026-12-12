@@ -3,8 +3,11 @@
 // 原生任务栏透明 / 磨砂着色。
 //
 // 实现原理：调用未文档化 API SetWindowCompositionAttribute(WCA_ACCENT_POLICY)
-// 给 Shell_TrayWnd、Shell_SecondaryTrayWnd 以及托盘通知区 TrayNotifyWnd 叠加一层
-// 带 Alpha 的 ACCENT_POLICY。Win10 上该 API 稳定可用，Win11 22H2 起同样有效。
+// 给 Shell_TrayWnd / Shell_SecondaryTrayWnd 顶层任务栏叠加一层带 Alpha 的 ACCENT_POLICY。
+//
+// ⚠️ 只碰这两个顶层窗口。**绝不**对 TrayNotifyWnd（托盘通知区子窗口）施加强色：
+//    实测会让 explorer.exe 在 ucrtbase 里 __fastfail 崩溃，任务栏反复重建 = 整屏黑闪。
+//    目标窗口还必须确认属于 explorer.exe（防句柄复用误伤）。
 //
 // 与 TaskbarController 的分工：
 //   TaskbarController 负责「隐藏 / 避让工作区」，本模块只负责「保留任务栏但改观感」，
@@ -50,4 +53,5 @@ private:
     HWINEVENTHOOK m_hook = nullptr;
     float m_reapplyCooldown = 0.0f;
     bool m_pendingReapply = false;
+    bool m_everApplied = false;  // 是否真的给任务栏施加过着色（决定是否需要 Restore）
 };

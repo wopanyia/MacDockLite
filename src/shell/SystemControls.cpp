@@ -38,28 +38,42 @@ winrt::com_ptr<IAudioEndpointVolume> AcquireEndpointVolume() {
 
 // ---------------- 亮度（WMI，ROOT\WMI 命名空间） ----------------
 
-winrt::com_ptr<IWbemServices> AcquireWmiServices() {
-    static winrt::com_ptr<IWbemLocator> locator;
-    static winrt::com_ptr<IWbemServices> services;
+// 文件级缓存（而不是函数内 static）：函数内 static 会在进程退出阶段才析构，
+// 那时 COM 早已 CoUninitialize，Release 会踩空 → 退出时 0xC0000005。
+// 由 SystemControls::Shutdown() 在 App 退出前主动释放。
+winrt::com_ptr<IWbemLocator> g_wbemLocator;
+winrt::com_ptr<IWbemServices> g_wbemServices;
 
-    if (!services) {
-        if (!locator) {
+}  // namespace
+
+namespace SystemControls {
+void Shutdown() {
+    g_wbemServices = nullptr;
+    g_wbemLocator = nullptr;
+}
+}  // namespace SystemControls
+
+namespace {
+
+winrt::com_ptr<IWbemServices> AcquireWmiServices() {
+    if (!g_wbemServices) {
+        if (!g_wbemLocator) {
             if (FAILED(CoCreateInstance(__uuidof(WbemLocator), nullptr, CLSCTX_INPROC_SERVER,
-                                        IID_PPV_ARGS(locator.put()))) ||
-                !locator) {
+                                        IID_PPV_ARGS(g_wbemLocator.put()))) ||
+                !g_wbemLocator) {
                 return nullptr;
             }
         }
         _bstr_t ns(L"ROOT\\WMI");
-        if (FAILED(locator->ConnectServer(ns, nullptr, nullptr, nullptr, 0, nullptr, nullptr,
-                                          services.put())) ||
-            !services) {
+        if (FAILED(g_wbemLocator->ConnectServer(ns, nullptr, nullptr, nullptr, 0, nullptr, nullptr,
+                                               g_wbemServices.put())) ||
+            !g_wbemServices) {
             return nullptr;
         }
-        CoSetProxyBlanket(services.get(), RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
+        CoSetProxyBlanket(g_wbemServices.get(), RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
                           RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE);
     }
-    return services;
+    return g_wbemServices;
 }
 
 bool QueryCurrentBrightness(int& percent) {

@@ -214,6 +214,8 @@ DockWindow::~DockWindow() {
     RevokeExternalDropTarget();
     RemoveTrayIcon();
     UnregisterHotKey();
+    // 必须在 CoUninitialize 之前释放缓存的 WMI COM 对象（否则退出时静态析构会踩空）。
+    SystemControls::Shutdown();
     if (m_inputHwnd) DestroyWindow(m_inputHwnd);
     if (m_renderHwnd) DestroyWindow(m_renderHwnd);
 }
@@ -1587,8 +1589,19 @@ void DockWindow::HandleDesktopDoubleClick(int screenX, int screenY) {
 // ============================ 任务栏透明 ============================
 
 void DockWindow::ApplyTaskbarAppearance() {
-    m_taskbarAppearance.Configure(m_config.taskbarTransparent, m_config.taskbarTransparency,
-                                  m_config.taskbarAcrylic);
+    // 任务栏被我们隐藏时不做任何着色：看不见的窗口不需要改观感，
+    // 而且往「我们正在反复 ShowWindow 的窗口」发未文档化消息风险极高（曾把 explorer 打崩）。
+    const bool visible = (m_config.taskbarMode != L"hide");
+    if (!visible && m_config.taskbarTransparent) {
+        static bool logged = false;
+        if (!logged) {
+            LOG(L"TaskbarAppearance: 任务栏处于「隐藏」模式，透明着色已跳过；"
+                L"如需透明请先把任务栏模式改为「保留原生任务栏」");
+            logged = true;
+        }
+    }
+    m_taskbarAppearance.Configure(visible && m_config.taskbarTransparent,
+                                  m_config.taskbarTransparency, m_config.taskbarAcrylic);
 }
 
 void DockWindow::RegisterHotKey() {

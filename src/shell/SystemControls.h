@@ -43,4 +43,7 @@ void OpenSoundSettings();
 void OpenFocusAssistSettings();
 void OpenTaskbarSettings();
 
+// ---- 退出清理：释放缓存的 WMI COM 对象（必须在 CoUninitialize 之前调用） ----
+void Shutdown();
+
 }  // namespace SystemControls

@@ -1,5 +1,7 @@
 #include "pch.h"
 
+#include <cstring>
+
 #include "core/Log.h"
 #include "shell/TaskbarAppearance.h"
 
@@ -49,8 +51,31 @@ bool IsTaskbarClass(HWND hwnd) {
     if (!hwnd) return false;
     wchar_t cls[64]{};
     if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) == 0) return false;
-    return wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
-           wcscmp(cls, L"TrayNotifyWnd") == 0;
+    // 只认两个顶层任务栏窗口。**绝对不要**碰 TrayNotifyWnd（托盘通知区子窗口）：
+    // 该窗口由 explorer 自己创建并持有内部状态，向它发未文档化的 WCA_ACCENT_POLICY
+    // 会直接打崩 explorer（实测：任务栏/DWM 反复重建，整屏黑闪，ucrtbase __fastfail）。
+    return wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0;
+}
+
+// 目标窗口必须属于 explorer.exe：句柄可能已被复用成别的进程的窗口，
+// 往陌生窗口发未文档化消息是崩溃/注入风险。
+bool OwnedByExplorer(HWND hwnd) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (!pid) return false;
+    // 本进程当然不是 explorer，直接挡掉最常见的一种误伤。
+    if (pid == GetCurrentProcessId()) return false;
+
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return false;
+    wchar_t path[MAX_PATH]{};
+    DWORD size = static_cast<DWORD>(ARRAYSIZE(path));
+    const bool ok = QueryFullProcessImageNameW(proc, 0, path, &size) != FALSE;
+    CloseHandle(proc);
+    if (!ok) return false;
+    const wchar_t* name = wcsrchr(path, L'\\');
+    name = name ? name + 1 : path;
+    return _wcsicmp(name, L"explorer.exe") == 0;
 }
 
 // 任务栏着色的深灰蓝底色（#1E1E22），只影响半透明/亚克力档位。
@@ -135,24 +160,17 @@ void TaskbarAppearance::Configure(bool enabled, int transparencyPercent, bool ac
 
 void TaskbarAppearance::ApplyToAllWindows(bool enabled, int transparencyPercent, bool acrylic) {
     HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr);
-    if (primary) {
+    if (primary && OwnedByExplorer(primary)) {
         if (enabled) {
             ApplyAccentToWindow(primary, transparencyPercent, acrylic);
         } else {
             RestoreAccentOnWindow(primary);
         }
-        // 托盘通知区是独立 HWND，某些系统版本上不跟随顶层着色，单独处理。
-        if (HWND tray = FindWindowExW(primary, nullptr, L"TrayNotifyWnd", nullptr)) {
-            if (enabled) {
-                ApplyAccentToWindow(tray, transparencyPercent, acrylic);
-            } else {
-                RestoreAccentOnWindow(tray);
-            }
-        }
     }
 
     HWND secondary = nullptr;
     while ((secondary = FindWindowExW(nullptr, secondary, L"Shell_SecondaryTrayWnd", nullptr)) != nullptr) {
+        if (!OwnedByExplorer(secondary)) continue;
         if (enabled) {
             ApplyAccentToWindow(secondary, transparencyPercent, acrylic);
         } else {
@@ -163,23 +181,47 @@ void TaskbarAppearance::ApplyToAllWindows(bool enabled, int transparencyPercent,
 
 void TaskbarAppearance::Apply() {
     if (!m_supported) return;
+
+    if (m_enabled) {
+        // 任务栏此刻不可见（被 TaskbarController 隐藏，或处于自动隐藏收起状态）：
+        // 对一个看不见的窗口施加强色毫无意义，反而会和 explorer 的重建流程打架。
+        HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr);
+        if (!primary || !IsWindowVisible(primary)) {
+            m_pendingReapply = true;
+            LOG(L"TaskbarAppearance: 任务栏当前不可见，推迟施加着色");
+            return;
+        }
+    }
+
     ApplyToAllWindows(m_enabled, m_transparency, m_acrylic);
     m_pendingReapply = false;
     m_reapplyCooldown = 0.0f;
+    if (m_enabled) m_everApplied = true;
     LOG(L"TaskbarAppearance: 施加着色 enabled=%d transparency=%d%% acrylic=%d", m_enabled ? 1 : 0,
         m_transparency, m_acrylic ? 1 : 0);
 }
 
 void TaskbarAppearance::Restore() {
     m_enabled = false;
-    if (m_supported) ApplyToAllWindows(false, m_transparency, m_acrylic);
+    // 从没成功施加过就不要发任何消息：新起的任务栏是干净的，多此一举只会增加风险。
+    if (!m_supported || !m_everApplied) return;
+    ApplyToAllWindows(false, m_transparency, m_acrylic);
+    m_everApplied = false;
 }
 
 void TaskbarAppearance::HandleExplorerRestart() {
     if (!m_supported) return;
     g_taskbarDirty.store(false);
-    // explorer 重建后任务栏是全新窗口，必须重新施加（包括关闭状态也要显式 disabled 一次）。
-    ApplyToAllWindows(m_enabled, m_transparency, m_acrylic);
+    m_pendingReapply = false;
+    m_reapplyCooldown = 0.0f;
+    // explorer 重建后任务栏是全新窗口，只有「需要着色」时才主动施加；
+    // 关闭状态什么都不做 —— 否则每次崩溃重启都会继续往新任务栏发消息，形成崩溃自循环。
+    if (!m_enabled) {
+        m_everApplied = false;
+        return;
+    }
+    ApplyToAllWindows(true, m_transparency, m_acrylic);
+    m_everApplied = true;
 }
 
 void TaskbarAppearance::Tick(float dt, bool systemTaskbarHidden) {
@@ -199,6 +241,7 @@ void TaskbarAppearance::Tick(float dt, bool systemTaskbarHidden) {
     }
     m_pendingReapply = false;
     ApplyToAllWindows(true, m_transparency, m_acrylic);
+    m_everApplied = true;
     m_reapplyCooldown = 0.6f;  // 自动隐藏滑入滑出会高频触发，节流避免闪烁
 }
 
