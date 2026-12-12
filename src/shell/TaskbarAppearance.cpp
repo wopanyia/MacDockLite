@@ -36,8 +36,10 @@ struct AccentPolicy {
     unsigned int animation = 0;
 };
 
+// ⚠ 这里必须是 3 个字段：hwnd 是 SetWindowCompositionAttribute 的第一个参数，
+// 不属于这个结构体。早期版本误加了一个 hwnd 前置字段，导致 Attrib 实际读到
+// 句柄的低 32 位 → 调用恒返回 FALSE（日志里 applied=0/1 就是这个原因）。
 struct WinCompAttrData {
-    HWND hwnd = nullptr;
     int attribute = 0;
     void* data = nullptr;
     SIZE_T size = 0;
@@ -84,7 +86,7 @@ void ReadOriginal(HWND w, TaskbarAppearance::Original& out) {
     out.animation = 0;
     if (!g_getWca) return;
     AccentPolicy accent{};
-    WinCompAttrData data{w, kAttrAccentPolicy, &accent, sizeof(accent)};
+    WinCompAttrData data{kAttrAccentPolicy, &accent, sizeof(accent)};
     if (g_getWca(w, &data)) {
         out.state = accent.state;
         out.flags = accent.flags;
@@ -95,7 +97,7 @@ void ReadOriginal(HWND w, TaskbarAppearance::Original& out) {
 
 bool WriteAccent(HWND w, const AccentPolicy& accent) {
     if (!g_setWca || !w || !IsWindow(w)) return false;
-    WinCompAttrData data{w, kAttrAccentPolicy, const_cast<AccentPolicy*>(&accent), sizeof(accent)};
+    WinCompAttrData data{kAttrAccentPolicy, const_cast<AccentPolicy*>(&accent), sizeof(accent)};
     return g_setWca(w, &data) != FALSE;
 }
 
@@ -151,11 +153,22 @@ void TaskbarAppearance::ApplyAll() {
         DWORD pid = 0;
         GetWindowThreadProcessId(o.hwnd, &pid);
         if (o.pid && pid != o.pid) continue;  // 窗口已换成别人的，别碰
-        if (WriteAccent(o.hwnd, accent)) ++applied;
+        bool ok = WriteAccent(o.hwnd, accent);
+        if (!ok) {
+            // 个别系统版本拒绝「透明渐变」，退一步用模糊（同样近乎全透，视觉可接受）。
+            const AccentPolicy blur{kAccentEnableBlurBehind, 2u, 0u, 0u};
+            ok = WriteAccent(o.hwnd, blur);
+        }
+        if (ok) ++applied;
     }
     if (applied != m_lastApplied) {
         m_lastApplied = applied;
-        LOG(L"TaskbarAppearance: 施加透明着色 applied=%d/%zu", applied, m_originals.size());
+        if (applied == 0) {
+            LOG(L"TaskbarAppearance: 施加失败 applied=0/%zu（GetLastError=%lu）", m_originals.size(),
+                GetLastError());
+        } else {
+            LOG(L"TaskbarAppearance: 施加透明着色 applied=%d/%zu", applied, m_originals.size());
+        }
     }
 }
 

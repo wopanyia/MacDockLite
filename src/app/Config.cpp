@@ -163,6 +163,7 @@ DockConfig DockConfig::LoadOrCreateDefault() {
 
     cfg.showLaunchpad = ReadBoolOr(root, L"showLaunchpad", cfg.showLaunchpad);
     cfg.showControlCenter = ReadBoolOr(root, L"showControlCenter", cfg.showControlCenter);
+    cfg.showDesktopIcon = ReadBoolOr(root, L"showDesktopIcon", cfg.showDesktopIcon);
     cfg.doubleClickDesktopToggles =
         ReadBoolOr(root, L"doubleClickDesktopToggles", cfg.doubleClickDesktopToggles);
     cfg.taskbarTransparent = ReadBoolOr(root, L"taskbarTransparent", cfg.taskbarTransparent);
@@ -287,6 +288,7 @@ bool DockConfig::Save() const {
 
     root.Insert(L"showLaunchpad", JsonValue::CreateBooleanValue(showLaunchpad));
     root.Insert(L"showControlCenter", JsonValue::CreateBooleanValue(showControlCenter));
+    root.Insert(L"showDesktopIcon", JsonValue::CreateBooleanValue(showDesktopIcon));
     root.Insert(L"doubleClickDesktopToggles", JsonValue::CreateBooleanValue(doubleClickDesktopToggles));
     root.Insert(L"taskbarTransparent", JsonValue::CreateBooleanValue(taskbarTransparent));
 

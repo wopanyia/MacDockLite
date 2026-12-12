@@ -70,6 +70,7 @@ constexpr int kGlobalCmdDesktopDoubleClick = 2063;
 constexpr int kGlobalCmdTaskbarTransparent = 2064;
 constexpr int kGlobalCmdToggleLaunchpadIcon = 2071;
 constexpr int kGlobalCmdToggleControlCenterIcon = 2072;
+constexpr int kGlobalCmdToggleDesktopIcon = 2075;   // 「显示桌面」图标常驻开关
 constexpr int kGlobalCmdTaskbarRestoreAll = 2074;   // 一键恢复任务栏默认外观
 
 constexpr int kHotkeyIdBase = 1;
@@ -677,7 +678,7 @@ void DockWindow::RebuildVisuals() {
         } else if (token == L"settings") {
             if (!placedSettings) { placedSettings = true; appendEntry(makeSettings()); }
         } else if (token == L"desktop") {
-            if (!placedDesktop) { placedDesktop = true; appendEntry(makeDesktop()); }
+            if (m_config.showDesktopIcon && !placedDesktop) { placedDesktop = true; appendEntry(makeDesktop()); }
         } else if (token == L"trash") {
             if (m_config.showRecycleBin && !placedTrash) { placedTrash = true; appendEntry(makeTrash()); }
         } else if (token.rfind(L"p:", 0) == 0) {
@@ -705,8 +706,24 @@ void DockWindow::RebuildVisuals() {
     }
     if (m_config.showControlCenter && !placedControlCenter) appendEntry(makeControlCenter());
     if (!placedSettings) appendEntry(makeSettings());
-    if (!placedDesktop) appendEntry(makeDesktop());
+    if (m_config.showDesktopIcon && !placedDesktop) appendEntry(makeDesktop());
     if (m_config.showRecycleBin && !placedTrash) appendEntry(makeTrash());
+
+    // 控制中心固定在最右端：无论怎么拖拽排序、添加应用，都把它排到最后。
+    {
+        size_t ccAt = m_items.size();
+        for (size_t i = 0; i < m_items.size(); ++i) {
+            if (m_items[i]->kind == DockSlotKind::ControlCenter) {
+                ccAt = i;
+                break;
+            }
+        }
+        if (ccAt < m_items.size() && ccAt + 1 < m_items.size()) {
+            std::unique_ptr<ItemEntry> cc = std::move(m_items[ccAt]);
+            m_items.erase(m_items.begin() + static_cast<int>(ccAt));
+            m_items.push_back(std::move(cc));
+        }
+    }
 
     EnsureSeparator();
 
@@ -877,10 +894,12 @@ void DockWindow::SyncRunningApps() {
 }
 
 void DockWindow::CheckOcclusion() {
-    if (!m_config.smartHide && !m_config.hideOnFullscreen) {
-        if (m_occludedHide || m_fullscreenActive) {
+    // 自动隐藏也需要这份数据：没有窗口压住 Dock 时应当保持可见（空桌面上不该收起）。
+    if (!m_config.smartHide && !m_config.hideOnFullscreen && !m_config.autoHideDock) {
+        if (m_occludedHide || m_fullscreenActive || m_dockOverlapped) {
             m_occludedHide = false;
             m_fullscreenActive = false;
+            m_dockOverlapped = false;
             m_revealActive = false;
             Wake();
         }
@@ -914,6 +933,12 @@ void DockWindow::CheckOcclusion() {
 
     const bool wantHide =
         (m_config.hideOnFullscreen && st.fullscreen) || (m_config.smartHide && st.occluded);
+
+    // 自动隐藏专用：只记录「有没有窗口压住 Dock 区域」，与 smartHide 开关无关。
+    if (st.occluded != m_dockOverlapped) {
+        m_dockOverlapped = st.occluded;
+        Wake();
+    }
 
     if (wantHide != m_occludedHide || st.fullscreen != m_fullscreenActive) {
         m_occludedHide = wantHide;
@@ -1832,6 +1857,7 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
         {kGlobalCmdToggleLaunchpadIcon, L"启动台图标常驻 Dock", true, m_config.showLaunchpad, false, false},
         {kGlobalCmdToggleControlCenterIcon, L"控制中心图标常驻 Dock", true, m_config.showControlCenter, false,
          false},
+        {kGlobalCmdToggleDesktopIcon, L"显示桌面图标常驻 Dock", true, m_config.showDesktopIcon, false, false},
     };
 
     std::vector<ContextMenuItem> menu = {
@@ -1946,6 +1972,14 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
                 if (at == ord.end()) at = ord.end();
                 ord.insert(at, L"controlcenter");
             }
+            m_config.Save();
+            RebuildVisuals();
+            Wake();
+        } else if (id == kGlobalCmdToggleDesktopIcon) {
+            m_config.showDesktopIcon = !m_config.showDesktopIcon;
+            auto& ord = m_config.slotOrder;
+            ord.erase(std::remove(ord.begin(), ord.end(), L"desktop"), ord.end());
+            if (m_config.showDesktopIcon) ord.push_back(L"desktop");
             m_config.Save();
             RebuildVisuals();
             Wake();
@@ -2131,7 +2165,11 @@ bool DockWindow::Step(float dt) {
         // 不再用窗口内的 mouse enter/leave。旧实现用 m_pointerInside：
         // 面板滑入时输入窗口跟着变，光标瞬间落到窗口外 → mouse leave → 收起 →
         // 光标又落到窗口内 → 再唤出，形成「一直闪跳」的自激回路。
-        const bool wantShow = m_edgeHeld || m_cursorOverPlate || m_hotkeyRevealActive || interactiveBusy;
+        //
+        // 另加一条：没有任何窗口压住 Dock 所在区域时（例如刚回到空桌面），
+        // Dock 保持可见，不收起。只有真被窗口挡住时才需要让位。
+        const bool wantShow = !m_dockOverlapped || m_edgeHeld || m_cursorOverPlate || m_hotkeyRevealActive ||
+                              interactiveBusy;
         if (wantShow) {
             m_autoHideLinger = 0.0f;
             m_hideProgress.target = 0.0f;

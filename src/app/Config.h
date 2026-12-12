@@ -68,6 +68,7 @@ struct DockConfig {
     // ---- 启动台 / 控制中心 / 桌面图标 ----
     bool showLaunchpad = true;              // Dock 常驻「启动台」图标（全屏应用网格）
     bool showControlCenter = true;          // Dock 常驻「控制中心」图标（快捷开关面板）
+    bool showDesktopIcon = true;            // Dock 常驻「显示桌面」图标（一键最小化所有窗口）
     bool doubleClickDesktopToggles = true;  // 双击桌面空白处切换桌面图标显隐
 
     // ---- 任务栏透明 ----
