@@ -6,6 +6,8 @@ enum class TaskbarMode {
     AppBar,  // 注册系统 AppBar，在屏幕边缘为 Dock 预留工作区避免最大化窗口遮挡
 };
 
+// 隐藏原生任务栏。实现只用 layered 透明 + ShowWindowAsync，
+// 绝不 disable 窗口、不改 z 序、不改系统「自动隐藏」设置。
 class TaskbarController {
 public:
     TaskbarController() = default;
@@ -16,6 +18,7 @@ public:
     void Initialize(HINSTANCE hInst, HWND dockInputHwnd);
     void Apply(TaskbarMode mode, HWND ownerHwnd, HMONITOR monitor, int reserveExtentPx,
                UINT edge = ABE_BOTTOM);
+    // 幂等维护：仅在任务栏又冒出来时补一次隐藏（内部 1.2s 节流）。
     void EnforceHidden();
     void SetFullscreenPaused(bool fullscreen);
     void RestoreAll();
@@ -34,13 +37,9 @@ public:
     static void EmergencyRestoreTaskbar();
 
 private:
-    static void CALLBACK TaskbarWatchdogProc(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG idObject,
-                                             LONG idChild, DWORD eventThread, DWORD eventTime);
     static LRESULT CALLBACK GuardWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
     void SetSystemTaskbarsVisible(bool visible);
-    void InstallWatchdog();
-    void UninstallWatchdog();
     void UpdateEdgeGuard();
     void RegisterAppBar();
     void UnregisterAppBar();
@@ -48,7 +47,6 @@ private:
     HINSTANCE m_hInst = nullptr;
     HWND m_dockInputHwnd = nullptr;
     HWND m_guardHwnd = nullptr;
-    HWINEVENTHOOK m_watchdogHook = nullptr;
 
     TaskbarMode m_mode = TaskbarMode::Keep;
     HWND m_ownerHwnd = nullptr;
@@ -58,5 +56,6 @@ private:
     bool m_appBarRegistered = false;
     bool m_hiddenByUs = false;
     bool m_fullscreenPaused = false;
+    ULONGLONG m_lastEnforceTick = 0;
     UINT m_taskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
 };

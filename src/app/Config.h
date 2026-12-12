@@ -66,16 +66,9 @@ struct DockConfig {
     bool doubleClickDesktopToggles = true;  // 双击桌面空白处切换桌面图标显隐
 
     // ---- 任务栏透明 ----
-    // 默认走 Win10「系统原生透明效果」（改 HKCU 的 EnableTransparency + 广播），
-    // 从不直接触碰任务栏窗口，零崩溃风险；代价是没有透明度档位。
+    // 只走 Win10「系统原生透明效果」（改 HKCU 的 EnableTransparency + 广播）。
+    // 曾经用 WCA_ACCENT_POLICY 直接给任务栏着色，实测会把 explorer 打崩，已彻底删除。
     bool taskbarTransparent = false;
-    int taskbarTransparency = 60;  // 仅深度透明生效：0=不透明，100=完全透明
-    bool taskbarAcrylic = false;   // 亚克力磨砂（仅 Win11 生效，Win10 强制降级为模糊）
-    // ⚠ 实验性「深度透明」：用未文档化 API(WCA_ACCENT_POLICY) 给任务栏施加任意透明度着色。
-    // 实测在 Win10 19041 上会打崩 explorer —— 右键任务栏 / 打开「任务栏设置」时 explorer
-    // 在 ucrtbase.dll __fastfail(0xC0000409)，崩溃→重启→再施加→再崩，整屏黑闪。
-    // 因此默认关闭；开启后由熔断器兜底（explorer 60 秒内连续重启 2 次即自动停用并写回 false）。
-    bool taskbarAccentMode = false;
 
     // ---- 全局快捷键呼出 ----
     // 组合键：modifiers 用 RegisterHotKey 的 MOD_* 位（MOD_ALT=0x1, MOD_CONTROL=0x2, MOD_SHIFT=0x4, MOD_WIN=0x8），

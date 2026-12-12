@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -14,9 +15,12 @@
 class CompositionHost;
 class GraphicsDevice;
 
-// 仿 macOS 启动台：全屏毛玻璃遮罩 + 搜索框 + 多页应用网格。
-// 应用列表在后台线程扫描（shell:AppsFolder），图标逐个提取后增量贴上来，
-// 保证面板 1 帧内先出现、图标随后补齐，不会因为枚举 200 个应用而卡住 UI 线程。
+// 仿 macOS 启动台 —— 版式移植自 Lume Desktop 的 launchpad_window：
+//   • 屏幕中央偏上的圆角玻璃面板（默认 900 x 540，圆角 32），不是全屏遮罩
+//   • 顶部居中搜索框，7 列 x 3 行图标网格，底部翻页箭头 + 圆点
+//   • 数据源是「桌面 + 公共桌面」的真实内容（文件夹 / 文件 / 快捷方式），
+//     不再是 shell:AppsFolder 里那一堆应用、帮助文档和管理工具
+// 图标在后台线程逐个提取后增量贴上，面板先出现、图标随后补齐。
 class LaunchpadWindow {
 public:
     using LaunchCallback = std::function<void(const std::wstring& target)>;
@@ -33,8 +37,11 @@ public:
 
 private:
     static constexpr int kCols = 7;
-    static constexpr int kRows = 4;
+    static constexpr int kRows = 3;
     static constexpr int kPerPage = kCols * kRows;
+    static constexpr float kPreferredW = 900.0f;
+    static constexpr float kPreferredH = 540.0f;
+    static constexpr float kCorner = 32.0f;
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -42,13 +49,19 @@ private:
     void ComputeLayout();
     void RebuildFilter();
     void RebuildBackdrop();
+    void UpdatePanelClip();
+    void RedrawPanel();
     void BuildIconSlots();
     void RedrawGridText();
     void RedrawSearch();
     void RedrawDots();
     void UpdateHighlight(int hoverSlot);
+    int PageCount() const;
     int HitTestSlot(float dipX, float dipY) const;
-    int HoverSlotAt(float dipX, float dipY) const;
+    bool InsideSearch(float dipX, float dipY) const;
+    bool InsidePrev(float dipX, float dipY) const;
+    bool InsideNext(float dipX, float dipY) const;
+    void TurnPage(int delta);
 
     void StartBackgroundLoad();
     void StopBackgroundLoad();
@@ -67,7 +80,7 @@ private:
         wuc::SpriteVisual visual{nullptr};
         wuc::CompositionSurfaceBrush brush{nullptr};
         wuc::CompositionDrawingSurface surface{nullptr};
-        int appIndex = -1;   // 当前承载的应用下标（-1 = 空槽）
+        int appIndex = -1;   // 当前承载的条目下标（-1 = 空槽）
         bool hasIcon = false;
     };
 
@@ -79,8 +92,8 @@ private:
     wuc::Desktop::DesktopWindowTarget m_target{nullptr};
     wuc::ContainerVisual m_root{nullptr};
     wuc::SpriteVisual m_backdrop{nullptr};
-    wuc::SpriteVisual m_tint{nullptr};
-    wuc::CompositionColorBrush m_tintBrush{nullptr};
+    wuc::SpriteVisual m_panel{nullptr};
+    wuc::CompositionDrawingSurface m_panelSurface{nullptr};
     wuc::ContainerVisual m_highlightLayer{nullptr};
     wuc::SpriteVisual m_highlight{nullptr};
     wuc::CompositionColorBrush m_highlightBrush{nullptr};
@@ -107,15 +120,23 @@ private:
     float m_dipW = 1920.0f;
     float m_dipH = 1080.0f;
 
-    // 布局（DIP）
-    float m_cellW = 140.0f;
-    float m_cellH = 120.0f;
-    float m_iconSize = 72.0f;
-    float m_gridTop = 0.0f;
-    float m_gridLeft = 0.0f;
-    float m_searchW = 400.0f;
-    float m_searchH = 40.0f;
-    float m_searchTop = 0.0f;
+    // 布局（DIP，窗口坐标）
+    float m_panelW = kPreferredW;
+    float m_panelH = kPreferredH;
+    float m_panelX = 0.0f;
+    float m_panelY = 0.0f;
+    float m_searchX = 0.0f;
+    float m_searchY = 22.0f;
+    float m_searchW = 560.0f;
+    float m_searchH = 36.0f;
+    float m_gridX = 0.0f;
+    float m_gridY = 0.0f;
+    float m_gridW = 0.0f;
+    float m_gridH = 0.0f;
+    float m_cellW = 120.0f;
+    float m_cellH = 130.0f;
+    float m_iconSize = 70.0f;
+    float m_pageY = 0.0f;
 
     std::wstring m_query;
     int m_page = 0;

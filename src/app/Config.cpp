@@ -165,10 +165,6 @@ DockConfig DockConfig::LoadOrCreateDefault() {
     cfg.doubleClickDesktopToggles =
         ReadBoolOr(root, L"doubleClickDesktopToggles", cfg.doubleClickDesktopToggles);
     cfg.taskbarTransparent = ReadBoolOr(root, L"taskbarTransparent", cfg.taskbarTransparent);
-    cfg.taskbarTransparency = static_cast<int>(
-        ReadFloatOr(root, L"taskbarTransparency", static_cast<float>(cfg.taskbarTransparency), 0.0f, 100.0f));
-    cfg.taskbarAcrylic = ReadBoolOr(root, L"taskbarAcrylic", cfg.taskbarAcrylic);
-    cfg.taskbarAccentMode = ReadBoolOr(root, L"taskbarAccentMode", cfg.taskbarAccentMode);
 
     cfg.hotkeyModifiers = static_cast<unsigned int>(
         ReadFloatOr(root, L"hotkeyModifiers", static_cast<float>(cfg.hotkeyModifiers), 0.0f, 0xFFFF));
@@ -291,9 +287,6 @@ bool DockConfig::Save() const {
     root.Insert(L"showControlCenter", JsonValue::CreateBooleanValue(showControlCenter));
     root.Insert(L"doubleClickDesktopToggles", JsonValue::CreateBooleanValue(doubleClickDesktopToggles));
     root.Insert(L"taskbarTransparent", JsonValue::CreateBooleanValue(taskbarTransparent));
-    root.Insert(L"taskbarTransparency", JsonValue::CreateNumberValue(taskbarTransparency));
-    root.Insert(L"taskbarAcrylic", JsonValue::CreateBooleanValue(taskbarAcrylic));
-    root.Insert(L"taskbarAccentMode", JsonValue::CreateBooleanValue(taskbarAccentMode));
 
     root.Insert(L"hotkeyModifiers", JsonValue::CreateNumberValue(hotkeyModifiers));
     root.Insert(L"hotkeyKey", JsonValue::CreateNumberValue(hotkeyKey));

@@ -213,6 +213,12 @@ private:
 
     bool m_pointerInside = false;
     bool m_trackingLeave = false;
+
+    // explorer 崩溃风暴看门狗：短时间内反复重启说明有东西在和 shell 打架，
+    // 立刻把自己动过的东西全部还原并停手（宁可少个功能，也不能让桌面黑闪）。
+    int m_explorerStrikes = 0;
+    ULONGLONG m_lastExplorerRestartTick = 0;
+    bool m_explorerPanic = false;
     bool m_releasingCapture = false;
     float m_pointerDipX = 0.0f;
     float m_pointerDipY = 0.0f;

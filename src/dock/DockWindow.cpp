@@ -65,11 +65,8 @@ constexpr int kGlobalCmdControlCenter = 2061;
 constexpr int kGlobalCmdDesktopIcons = 2062;
 constexpr int kGlobalCmdDesktopDoubleClick = 2063;
 constexpr int kGlobalCmdTaskbarTransparent = 2064;
-constexpr int kGlobalCmdTaskbarOpacityBase = 2065;  // +0 100% / +1 60% / +2 25% / +3 0%
-constexpr int kGlobalCmdTaskbarAcrylic = 2070;
 constexpr int kGlobalCmdToggleLaunchpadIcon = 2071;
 constexpr int kGlobalCmdToggleControlCenterIcon = 2072;
-constexpr int kGlobalCmdTaskbarAccentMode = 2073;   // 实验性「深度透明」总开关（默认关，带熔断）
 constexpr int kGlobalCmdTaskbarRestoreAll = 2074;   // 一键恢复任务栏默认外观
 
 constexpr int kHotkeyIdBase = 1;
@@ -289,16 +286,6 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
     LOG(L"[Create] controlCenter initialized");
     m_taskbarAppearance.Initialize();
     LOG(L"[Create] taskbarAppearance initialized (supported=%d)", m_taskbarAppearance.Supported() ? 1 : 0);
-    // 熔断兜底：深度透明一旦把 explorer 打崩，立刻自停并把配置写回 false。
-    // 这样即使用户什么都不做，下次启动也不会再触发同样的崩溃循环。
-    m_taskbarAppearance.SetCircuitBreakCallback([this]() {
-        m_config.taskbarAccentMode = false;
-        m_config.taskbarTransparent = false;
-        m_config.Save();
-        ShowTrayBalloon(L"深度透明已自动停用",
-                        L"检测到资源管理器在短时间内反复重启，说明当前系统不支持任务栏深度着色。"
-                        L"已自动关闭并写入配置，Dock 其他功能不受影响。");
-    });
 
     m_dockStage.Children().InsertAtTop(m_plate.Root());
     m_dockStage.Children().InsertAtTop(m_itemsLayer);
@@ -1517,8 +1504,7 @@ void DockWindow::HandleDesktopDoubleClick(int screenX, int screenY) {
 // ============================ 任务栏透明 ============================
 
 void DockWindow::ApplyTaskbarAppearance() {
-    // 任务栏被我们隐藏时不做任何改动：看不见的窗口不需要改观感，
-    // 而且往「我们正在反复 ShowWindow 的窗口」发未文档化消息风险极高（曾把 explorer 打崩）。
+    // 只剩「系统原生透明效果」一条路径（改注册表 + 广播），从不触碰任务栏窗口。
     const bool visible = (m_config.taskbarMode != L"hide");
     if (!visible && m_config.taskbarTransparent) {
         static bool logged = false;
@@ -1528,11 +1514,7 @@ void DockWindow::ApplyTaskbarAppearance() {
             logged = true;
         }
     }
-    // 深度透明属于实验特性：必须同时满足「用户显式开启」+「任务栏可见」。
-    // 项目默认走系统原生透明效果（改注册表），不触碰任务栏窗口，因此不会崩 explorer。
-    m_taskbarAppearance.Configure(visible && m_config.taskbarTransparent,
-                                  m_config.taskbarTransparency, m_config.taskbarAcrylic,
-                                  m_config.taskbarAccentMode);
+    m_taskbarAppearance.Configure(visible && m_config.taskbarTransparent);
 }
 
 void DockWindow::RegisterHotKey() {
@@ -1746,9 +1728,6 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
     taskbar.label = L"任务栏";
     taskbar.id = -1;
 
-    const bool accentOk = m_taskbarAppearance.AccentSupported();
-    const bool accentBroken = m_taskbarAppearance.CircuitBroken();
-    const bool deepOn = m_config.taskbarAccentMode && accentOk && !accentBroken;
     const bool keepMode = (mode == TaskbarMode::Keep);
 
     taskbar.children = {
@@ -1756,24 +1735,9 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
         {kGlobalCmdTaskbarBase + 1, L"避让工作区 (AppBar)", true, mode == TaskbarMode::AppBar, false, false},
         {kGlobalCmdTaskbarBase + 2, L"隐藏（退出自动恢复）", true, mode == TaskbarMode::Hide, false, false},
         ContextMenuItem::Separator(),
-        // 默认路径：只改系统偏好（HKCU EnableTransparency），由 explorer 自己应用，零崩溃风险。
-        {kGlobalCmdTaskbarTransparent, L"透明效果（系统原生 · 安全）", keepMode, m_config.taskbarTransparent,
+        // 只改系统偏好（HKCU EnableTransparency），由 explorer 自己应用，零崩溃风险。
+        {kGlobalCmdTaskbarTransparent, L"透明效果（系统原生）", keepMode, m_config.taskbarTransparent,
          false, false},
-        ContextMenuItem::Separator(),
-        // 实验路径：需要显式开启，开启后由熔断器兜底。
-        {kGlobalCmdTaskbarAccentMode,
-         accentBroken ? L"⚠ 深度透明：已因崩溃自动停用（点击重试）"
-                      : L"⚠ 深度透明（实验性 · 可能重启资源管理器）",
-         accentOk, deepOn, false, false},
-        {kGlobalCmdTaskbarOpacityBase + 0, L"　完全透明", deepOn, m_config.taskbarTransparency >= 100, false,
-         false},
-        {kGlobalCmdTaskbarOpacityBase + 1, L"　较透明 60%", deepOn, m_config.taskbarTransparency == 60, false,
-         false},
-        {kGlobalCmdTaskbarOpacityBase + 2, L"　轻微 25%", deepOn, m_config.taskbarTransparency == 25, false,
-         false},
-        {kGlobalCmdTaskbarOpacityBase + 3, L"　不透明", deepOn, m_config.taskbarTransparency == 0, false, false},
-        {kGlobalCmdTaskbarAcrylic, L"　亚克力磨砂（仅 Win11）", deepOn, m_config.taskbarAcrylic, false, false},
-        ContextMenuItem::Separator(),
         {kGlobalCmdTaskbarRestoreAll, L"恢复任务栏默认外观", true, false, false, false},
     };
 
@@ -1880,46 +1844,13 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
             }
         } else if (id == kGlobalCmdTaskbarTransparent) {
             m_config.taskbarTransparent = !m_config.taskbarTransparent;
-            if (m_config.taskbarTransparent) {
-                // 两套实现互斥：开原生透明就关掉深度透明，避免叠加后状态互相覆盖。
-                m_config.taskbarAccentMode = false;
-            }
-            m_config.Save();
-            ApplyTaskbarAppearance();
-        } else if (id == kGlobalCmdTaskbarAccentMode) {
-            if (!m_taskbarAppearance.AccentSupported()) return;
-            // 勾选状态 = 开了 且 未熔断；熔断后点击视为「重试」。
-            const bool turnOn = !(m_config.taskbarAccentMode && !m_taskbarAppearance.CircuitBroken());
-            if (turnOn) {
-                m_taskbarAppearance.ResetCircuit();
-                m_config.taskbarTransparent = true;
-                m_config.taskbarAccentMode = true;
-                LOG(L"TaskbarAppearance: 用户开启实验性深度透明；"
-                    L"explorer 60 秒内连续重启 2 次将自动停用并写回配置");
-            } else {
-                m_config.taskbarAccentMode = false;
-            }
-            m_config.Save();
-            ApplyTaskbarAppearance();
-        } else if (id >= kGlobalCmdTaskbarOpacityBase && id < kGlobalCmdTaskbarOpacityBase + 4) {
-            static const int kOpacity[4] = {100, 60, 25, 0};
-            m_config.taskbarTransparency = kOpacity[id - kGlobalCmdTaskbarOpacityBase];
-            m_config.taskbarTransparent = true;
-            m_config.taskbarAccentMode = true;  // 档位只在深度透明下才有意义
-            m_taskbarAppearance.ResetCircuit();
-            m_config.Save();
-            ApplyTaskbarAppearance();
-        } else if (id == kGlobalCmdTaskbarAcrylic) {
-            m_config.taskbarAcrylic = !m_config.taskbarAcrylic;
             m_config.Save();
             ApplyTaskbarAppearance();
         } else if (id == kGlobalCmdTaskbarRestoreAll) {
             m_config.taskbarTransparent = false;
-            m_config.taskbarAccentMode = false;
-            m_config.taskbarAcrylic = false;
             m_config.Save();
             m_taskbarAppearance.HardRestore();
-            LOG(L"DockWindow: 已恢复任务栏默认外观（accent 已清理，系统透明效果恢复默认）");
+            LOG(L"DockWindow: 已恢复任务栏默认外观（系统透明效果恢复默认）");
         } else if (id == kGlobalCmdToggleLaunchpadIcon) {
             m_config.showLaunchpad = !m_config.showLaunchpad;
             auto& ord = m_config.slotOrder;
@@ -2472,8 +2403,32 @@ LRESULT CALLBACK DockWindow::InputWndProc(HWND hwnd, UINT msg, WPARAM wParam, LP
 
 LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == m_taskbar.TaskbarCreatedMessage() && msg != 0) {
+        // explorer 崩溃风暴看门狗：60 秒内重启 3 次就先把自己动过的东西全部还原。
+        // 宁可少个功能，也不能让桌面反复黑闪。
+        const ULONGLONG now = GetTickCount64();
+        m_explorerStrikes = (m_lastExplorerRestartTick != 0 && now - m_lastExplorerRestartTick < 60000ULL)
+                                ? m_explorerStrikes + 1
+                                : 1;
+        m_lastExplorerRestartTick = now;
+        if (m_explorerStrikes >= 3 && !m_explorerPanic) {
+            m_explorerPanic = true;
+            LOG(L"DockWindow: [看门狗] explorer 在 60 秒内重启 %d 次，判定为崩溃风暴，"
+                L"立即还原任务栏并停用桌面图标开关",
+                m_explorerStrikes);
+            m_taskbar.RestoreAll();
+            m_desktopTap.Stop();
+            m_config.hideDesktopIcons = false;
+            m_config.taskbarTransparent = false;
+            m_config.Save();
+            if (m_config.doubleClickDesktopToggles) {
+                m_config.doubleClickDesktopToggles = false;
+                m_config.Save();
+            }
+            ShowTrayBalloon(L"检测到资源管理器反复重启",
+                            L"已自动还原任务栏外观、关闭桌面图标监听。若仍反复重启，"
+                            L"说明与 Dock 无关，请检查系统或第三方安全软件。");
+        }
         m_taskbar.HandleTaskbarCreated();
-        m_taskbarAppearance.HandleExplorerRestart();
         RemoveTrayIcon();
         CreateTrayIcon();
         return 0;
@@ -2528,8 +2483,6 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 CheckOcclusion();
                 m_taskbar.EnforceHidden();
                 CheckMultiMonitorFollow();
-                // 任务栏着色补偿：自动隐藏滑入滑出 / explorer 重绘都会重置 accent。
-                m_taskbarAppearance.Tick(0.26f, m_taskbar.IsSystemTaskbarHidden());
             }
             return 0;
         case kTrayMessage:
