@@ -36,7 +36,24 @@ jobs:
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A ${{ matrix.arch }}
 
       - name: Build Release
-        run: cmake --build build --config Release --parallel
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel 2>&1 |
+            Tee-Object -FilePath "build-${{ matrix.arch }}.log"
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+
+      - name: Report compiler errors
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path "build-${{ matrix.arch }}.log") {
+            $lines = Get-Content "build-${{ matrix.arch }}.log" |
+              Where-Object { $_ -match "error [A-Z]+[0-9]+" } |
+              Select-Object -First 12
+            foreach ($l in $lines) { Write-Host "::error::$l" }
+            Get-Content "build-${{ matrix.arch }}.log" -Tail 40
+          }
+          exit 1
 
       - name: Stage artifact
         shell: pwsh
