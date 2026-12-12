@@ -60,6 +60,16 @@ struct DockConfig {
     bool autoHideDock = false;        // 自动隐藏 Dock：平时贴边收起，触边/快捷键呼出
     bool dockMoveMode = false;        // 位置微调模式：开启后用方向键移动整个 Dock（替代鼠标拖动）
 
+    // ---- 启动台 / 控制中心 / 桌面图标 ----
+    bool showLaunchpad = true;              // Dock 常驻「启动台」图标（全屏应用网格）
+    bool showControlCenter = true;          // Dock 常驻「控制中心」图标（快捷开关面板）
+    bool doubleClickDesktopToggles = true;  // 双击桌面空白处切换桌面图标显隐
+
+    // ---- 原生任务栏透明 ----
+    bool taskbarTransparent = false;  // 开启后对 Shell_TrayWnd 施加透明/亚克力着色
+    int taskbarTransparency = 60;     // 透明度百分比：0=不透明，100=完全透明
+    bool taskbarAcrylic = false;      // 使用亚克力磨砂（Win10 1803+）而非单纯模糊
+
     // ---- 全局快捷键呼出 ----
     // 组合键：modifiers 用 RegisterHotKey 的 MOD_* 位（MOD_ALT=0x1, MOD_CONTROL=0x2, MOD_SHIFT=0x4, MOD_WIN=0x8），
     // key 为虚拟键码（VK_SPACE 等）。默认 Alt+空格。
@@ -70,12 +80,14 @@ struct DockConfig {
 
     std::vector<DockItemConfig> pinned;
 
-    // 固定图标顺序（含固定应用、设置、桌面、回收站）。每项取值：
+    // 固定图标顺序（含固定应用、启动台、控制中心、设置、桌面、回收站）。每项取值：
     //   "p:<target>"  固定应用（target 与 pinned[].target 对应）
+    //   "launchpad"   启动台（全屏应用网格）
+    //   "controlcenter" 控制中心（快捷开关面板）
     //   "settings"    常驻设置按钮
     //   "desktop"     常驻桌面按钮
     //   "trash"       回收站
-    // 为空时按默认顺序（pinned 顺序 + settings + desktop + trash）构建。
+    // 为空时按默认顺序（launchpad + pinned 顺序 + controlcenter + settings + desktop + trash）构建。
     std::vector<std::wstring> slotOrder;
 
     static std::wstring ConfigPath();

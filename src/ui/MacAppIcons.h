@@ -25,6 +25,8 @@ enum class MacSystemIconKind {
     Clock,            // 闹钟与时钟 (WindowsAlarms)
     DockSettings,     // Dock 设置（齿轮）
     Desktop,          // 桌面（显示器）
+    Launchpad,        // 启动台（九宫格圆点）
+    ControlCenter,    // 控制中心（两个滑杆开关）
 };
 
 // 1:1 macOS Sequoia 原生超椭圆（Squircle）高清系统图标生成器：

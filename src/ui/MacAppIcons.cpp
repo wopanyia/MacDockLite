@@ -813,6 +813,76 @@ IconBitmap MacAppIcons::Render(MacSystemIconKind kind, int sizePx) {
             break;
         }
 
+        case MacSystemIconKind::Launchpad: {
+            // 启动台：浅灰玻璃圆角底 + 3×3 青蓝色圆点（macOS Launchpad 观感）
+            auto bg = MakeLinearGrad(rt.get(), 0, pad, 0, s - pad,
+                                     D2D1::ColorF(0.86f, 0.90f, 0.96f, 1.0f),
+                                     D2D1::ColorF(0.62f, 0.69f, 0.80f, 1.0f));
+            DrawSquircleShadowAndBase(rt.get(), s, bg.get(), true);
+
+            const float r = s * 0.058f;
+            const float step = s * 0.165f;
+            const float cx0 = s * 0.5f;
+            const float cy0 = s * 0.5f;
+            struct DotTint {
+                float r, g, b;
+            };
+            // 九个圆点颜色按 macOS 启动台渐变排布（左上冷蓝 -> 右下青绿）
+            const DotTint tints[9] = {
+                {0.25f, 0.55f, 0.96f}, {0.22f, 0.62f, 0.94f}, {0.18f, 0.70f, 0.90f},
+                {0.26f, 0.60f, 0.98f}, {0.20f, 0.68f, 0.94f}, {0.16f, 0.76f, 0.86f},
+                {0.28f, 0.66f, 0.96f}, {0.18f, 0.74f, 0.90f}, {0.14f, 0.82f, 0.82f},
+            };
+            for (int gy = 0; gy < 3; ++gy) {
+                for (int gx = 0; gx < 3; ++gx) {
+                    const int idx = gy * 3 + gx;
+                    const auto& t = tints[idx];
+                    const float cx = cx0 + (static_cast<float>(gx) - 1.0f) * step;
+                    const float cy = cy0 + (static_cast<float>(gy) - 1.0f) * step;
+                    rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r),
+                                    MakeSolid(rt.get(), t.r, t.g, t.b, 1.0f).get());
+                    // 圆点顶部高光，增强玻璃立体感
+                    rt->FillEllipse(
+                        D2D1::Ellipse(D2D1::Point2F(cx - r * 0.16f, cy - r * 0.26f), r * 0.52f, r * 0.40f),
+                        MakeSolid(rt.get(), 1.0f, 1.0f, 1.0f, 0.34f).get());
+                }
+            }
+            break;
+        }
+
+        case MacSystemIconKind::ControlCenter: {
+            // 控制中心：深灰玻璃圆角底 + 两条滑杆开关（上滑杆关闭态、下滑杆开启态）
+            auto bg = MakeLinearGrad(rt.get(), 0, pad, 0, s - pad,
+                                     D2D1::ColorF(0.44f, 0.47f, 0.54f, 1.0f),
+                                     D2D1::ColorF(0.20f, 0.22f, 0.27f, 1.0f));
+            DrawSquircleShadowAndBase(rt.get(), s, bg.get(), false);
+
+            const float x0 = s * 0.235f;
+            const float x1 = s * 0.765f;
+            const float trackH = s * 0.115f;
+
+            // 上滑杆：灰色轨道 + 左侧白色把手（关闭）
+            const float y1 = s * 0.375f;
+            rt->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(x0, y1 - trackH * 0.5f, x1, y1 + trackH * 0.5f),
+                                  trackH * 0.5f, trackH * 0.5f),
+                MakeSolid(rt.get(), 1.0f, 1.0f, 1.0f, 0.22f).get());
+            rt->FillEllipse(
+                D2D1::Ellipse(D2D1::Point2F(x0 + trackH * 0.62f, y1), trackH * 0.78f, trackH * 0.78f),
+                MakeSolid(rt.get(), 0.97f, 0.98f, 1.0f, 1.0f).get());
+
+            // 下滑杆：青蓝轨道 + 右侧白色把手（开启）
+            const float y2 = s * 0.635f;
+            rt->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(x0, y2 - trackH * 0.5f, x1, y2 + trackH * 0.5f),
+                                  trackH * 0.5f, trackH * 0.5f),
+                MakeSolid(rt.get(), 0.16f, 0.74f, 0.92f, 1.0f).get());
+            rt->FillEllipse(
+                D2D1::Ellipse(D2D1::Point2F(x1 - trackH * 0.62f, y2), trackH * 0.78f, trackH * 0.78f),
+                MakeSolid(rt.get(), 0.97f, 0.98f, 1.0f, 1.0f).get());
+            break;
+        }
+
         default:
             break;
     }

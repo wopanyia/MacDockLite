@@ -55,6 +55,7 @@
 // ---- STL ----
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>

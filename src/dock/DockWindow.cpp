@@ -6,6 +6,7 @@
 #include "dock/DockWindow.h"
 #include "resource.h"
 #include "shell/Launcher.h"
+#include "shell/SystemControls.h"
 #include "ui/MacAppIcons.h"
 
 #ifndef DWMWA_USE_HOSTBACKDROPBRUSH
@@ -21,6 +22,7 @@ constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kRecycleMessage = WM_APP + 2;
 constexpr UINT kWindowEventMessage = WM_APP + 3;
 constexpr UINT kRecycleQueryDone = WM_APP + 4;
+constexpr UINT kDesktopDoubleClickMessage = WM_APP + 5;
 constexpr UINT kTrayId = 1001;
 
 constexpr UINT_PTR kTimerWindowSync = 1;
@@ -55,6 +57,16 @@ constexpr int kGlobalCmdAutoHideDock = 2053;
 constexpr int kGlobalCmdRecordHotkey = 2054;
 constexpr int kGlobalCmdToggleHotkey = 2055;
 constexpr int kGlobalCmdDockMoveMode = 2056;
+// ---- 界面整合（启动台 / 控制中心 / 桌面图标 / 任务栏透明） ----
+constexpr int kGlobalCmdLaunchpad = 2060;
+constexpr int kGlobalCmdControlCenter = 2061;
+constexpr int kGlobalCmdDesktopIcons = 2062;
+constexpr int kGlobalCmdDesktopDoubleClick = 2063;
+constexpr int kGlobalCmdTaskbarTransparent = 2064;
+constexpr int kGlobalCmdTaskbarOpacityBase = 2065;  // +0 100% / +1 60% / +2 25% / +3 0%
+constexpr int kGlobalCmdTaskbarAcrylic = 2070;
+constexpr int kGlobalCmdToggleLaunchpadIcon = 2071;
+constexpr int kGlobalCmdToggleControlCenterIcon = 2072;
 
 constexpr int kHotkeyIdBase = 1;
 
@@ -196,7 +208,9 @@ std::wstring HotkeyName(unsigned int modifiers, unsigned int key) {
 DockWindow::~DockWindow() {
     m_windowTracker.Stop();
     m_recycleBin.Unregister();
+    m_desktopTap.Stop();
     m_taskbar.RestoreAll();
+    m_taskbarAppearance.Restore();
     RevokeExternalDropTarget();
     RemoveTrayIcon();
     UnregisterHotKey();
@@ -261,6 +275,12 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
     LOG(L"[Create] tooltip initialized");
     m_contextMenu.Initialize(hInst, m_comp, m_gfx);
     LOG(L"[Create] contextMenu initialized");
+    m_launchpad.Initialize(hInst, m_comp, m_gfx);
+    LOG(L"[Create] launchpad initialized");
+    m_controlCenter.Initialize(hInst, m_comp, m_gfx);
+    LOG(L"[Create] controlCenter initialized");
+    m_taskbarAppearance.Initialize();
+    LOG(L"[Create] taskbarAppearance initialized (supported=%d)", m_taskbarAppearance.Supported() ? 1 : 0);
 
     m_dockStage.Children().InsertAtTop(m_plate.Root());
     m_dockStage.Children().InsertAtTop(m_itemsLayer);
@@ -296,6 +316,10 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
     SetTimer(m_renderHwnd, kTimerOcclusion, 260, nullptr);
     CreateTrayIcon();
     RegisterHotKey();
+    ApplyTaskbarAppearance();
+    if (m_config.doubleClickDesktopToggles) {
+        m_desktopTap.Start(m_renderHwnd, kDesktopDoubleClickMessage);
+    }
     LOG(L"[Create] done");
     Wake();
 }
@@ -309,9 +333,16 @@ void DockWindow::ReloadConfig(const DockConfig& config) {
     RebuildPlate();
     RebuildVisuals();
     ApplyTaskbarMode();
+    ApplyTaskbarAppearance();
     SyncRunningApps();
     CheckOcclusion();
     RegisterHotKey();
+
+    if (m_config.doubleClickDesktopToggles) {
+        if (!m_desktopTap.IsRunning()) m_desktopTap.Start(m_renderHwnd, kDesktopDoubleClickMessage);
+    } else {
+        m_desktopTap.Stop();
+    }
     Wake();
 }
 
@@ -568,17 +599,29 @@ void DockWindow::RebuildVisuals() {
     std::unordered_map<std::wstring, DockItemConfig> pinnedByTarget;
     for (const auto& p : m_config.pinned) pinnedByTarget[p.target] = p;
 
-    // 构建顺序：优先使用 slotOrder；为空则按默认顺序（pinned 顺序 + settings + desktop + trash）。
+    // 构建顺序：优先使用 slotOrder；为空则按默认顺序（启动台 + pinned + 控制中心 + settings + desktop + trash）。
     std::vector<std::wstring> order;
     if (!m_config.slotOrder.empty()) {
         order = m_config.slotOrder;
     } else {
+        if (m_config.showLaunchpad) order.push_back(L"launchpad");
         for (const auto& p : m_config.pinned) order.push_back(L"p:" + p.target);
+        if (m_config.showControlCenter) order.push_back(L"controlcenter");
         order.push_back(L"settings");
         order.push_back(L"desktop");
         if (m_config.showRecycleBin) order.push_back(L"trash");
     }
 
+    auto makeLaunchpad = [&]() {
+        DockItemConfig cfg{L"启动台", L"", L"", L""};
+        IconBitmap bmp = MacAppIcons::Render(MacSystemIconKind::Launchpad, extractPx);
+        return CreateIconEntry(DockSlotKind::Launchpad, cfg, std::move(bmp));
+    };
+    auto makeControlCenter = [&]() {
+        DockItemConfig cfg{L"控制中心", L"", L"", L""};
+        IconBitmap bmp = MacAppIcons::Render(MacSystemIconKind::ControlCenter, extractPx);
+        return CreateIconEntry(DockSlotKind::ControlCenter, cfg, std::move(bmp));
+    };
     auto makeSettings = [&]() {
         DockItemConfig settingsCfg{L"设置", L"", L"", L""};
         IconBitmap settingsBmp = MacAppIcons::Render(MacSystemIconKind::DockSettings, extractPx);
@@ -603,6 +646,7 @@ void DockWindow::RebuildVisuals() {
 
     std::unordered_set<std::wstring> placedTargets;
     bool placedSettings = false, placedDesktop = false, placedTrash = false;
+    bool placedLaunchpad = false, placedControlCenter = false;
 
     auto appendEntry = [&](std::unique_ptr<ItemEntry> entry) {
         m_itemsLayer.Children().InsertAtTop(entry->visual);
@@ -611,7 +655,14 @@ void DockWindow::RebuildVisuals() {
     };
 
     for (const auto& token : order) {
-        if (token == L"settings") {
+        if (token == L"launchpad") {
+            if (m_config.showLaunchpad && !placedLaunchpad) { placedLaunchpad = true; appendEntry(makeLaunchpad()); }
+        } else if (token == L"controlcenter") {
+            if (m_config.showControlCenter && !placedControlCenter) {
+                placedControlCenter = true;
+                appendEntry(makeControlCenter());
+            }
+        } else if (token == L"settings") {
             if (!placedSettings) { placedSettings = true; appendEntry(makeSettings()); }
         } else if (token == L"desktop") {
             if (!placedDesktop) { placedDesktop = true; appendEntry(makeDesktop()); }
@@ -633,7 +684,14 @@ void DockWindow::RebuildVisuals() {
             appendEntry(CreateIconEntry(DockSlotKind::Pinned, p, ExtractItemIcon(p, extractPx)));
         }
     }
-    // 兜底：确保设置/桌面/回收站常驻。
+    // 兜底：确保启动台/控制中心/设置/桌面/回收站常驻（slotOrder 缺失时）。
+    if (m_config.showLaunchpad && !placedLaunchpad) {
+        auto entry = makeLaunchpad();
+        m_itemsLayer.Children().InsertAtTop(entry->visual);
+        m_itemsLayer.Children().InsertAtTop(entry->indicatorVisual);
+        m_items.insert(m_items.begin(), std::move(entry));  // 启动台按 macOS 惯例放最左
+    }
+    if (m_config.showControlCenter && !placedControlCenter) appendEntry(makeControlCenter());
     if (!placedSettings) appendEntry(makeSettings());
     if (!placedDesktop) appendEntry(makeDesktop());
     if (m_config.showRecycleBin && !placedTrash) appendEntry(makeTrash());
@@ -875,13 +933,15 @@ void DockWindow::CheckMultiMonitorFollow() {
 
 bool DockWindow::IsFixedKind(DockSlotKind kind) {
     return kind == DockSlotKind::Pinned || kind == DockSlotKind::Settings ||
-           kind == DockSlotKind::ShowDesktop || kind == DockSlotKind::Trash;
+           kind == DockSlotKind::ShowDesktop || kind == DockSlotKind::Trash ||
+           kind == DockSlotKind::Launchpad || kind == DockSlotKind::ControlCenter;
 }
 
 // 是否可拖动（含运行中未固定的 Recent 应用——拖动即固定）。
 static bool IsDraggableKind(DockSlotKind kind) {
     return kind == DockSlotKind::Pinned || kind == DockSlotKind::Settings ||
            kind == DockSlotKind::ShowDesktop || kind == DockSlotKind::Trash ||
+           kind == DockSlotKind::Launchpad || kind == DockSlotKind::ControlCenter ||
            kind == DockSlotKind::Recent;
 }
 
@@ -1059,6 +1119,10 @@ void DockWindow::SyncPinnedToConfig() {
             m_config.slotOrder.push_back(L"desktop");
         } else if (item->kind == DockSlotKind::Trash) {
             m_config.slotOrder.push_back(L"trash");
+        } else if (item->kind == DockSlotKind::Launchpad) {
+            m_config.slotOrder.push_back(L"launchpad");
+        } else if (item->kind == DockSlotKind::ControlCenter) {
+            m_config.slotOrder.push_back(L"controlcenter");
         }
     }
     m_config.Save();
@@ -1336,8 +1400,10 @@ void DockWindow::ToggleLockDock() {
 }
 
 void DockWindow::ToggleDesktopIcons() {
-    m_config.hideDesktopIcons = !m_config.hideDesktopIcons;
-    Launcher::ToggleDesktopIcons(m_config.hideDesktopIcons);
+    // 以实际状态为基准（用户可能在别处右键桌面切换过图标），保证点一下就是一次真实翻转。
+    const bool currentlyHidden = DesktopIcons::IsHidden();
+    DesktopIcons::SetHidden(!currentlyHidden);
+    m_config.hideDesktopIcons = !currentlyHidden;
     m_config.Save();
     Wake();
 }
@@ -1357,6 +1423,173 @@ void DockWindow::ToggleAutoHideDock() {
     }
     CheckOcclusion();
     Wake();
+}
+
+// ============================ 启动台 ============================
+
+void DockWindow::ToggleLaunchpad() {
+    if (m_launchpad.IsVisible()) {
+        m_launchpad.Hide();
+        return;
+    }
+    ShowLaunchpad();
+}
+
+void DockWindow::ShowLaunchpad() {
+    m_contextMenu.Hide();
+    m_controlCenter.Hide();
+    m_tooltip.HideImmediately();
+
+    const float dpi = m_dpiScale;
+    m_launchpad.Show(m_monitor, m_theme, dpi, [this](const std::wstring& target) {
+        Launcher::Launch(target);
+        Wake();
+    });
+
+    // 启动台是全屏 topmost 窗口，Dock 需要重新提到它上层（macOS 上 Dock 也浮在启动台之上）。
+    if (m_inputHwnd) {
+        m_lastInputRectPx = {};
+        SyncInputWindowBounds(m_layout);
+        SetWindowPos(m_inputHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    Wake();
+}
+
+// ============================ 控制中心 ============================
+
+ControlCenterState DockWindow::BuildControlCenterState() const {
+    ControlCenterState st;
+
+    SystemControls::VolumeState vol;
+    if (SystemControls::QueryVolume(vol)) {
+        st.volumeAvailable = vol.available;
+        st.volume = vol.level;
+        st.muted = vol.muted;
+    }
+    st.brightnessAvailable = SystemControls::BrightnessAvailable();
+    st.brightness = st.brightnessAvailable ? SystemControls::BrightnessPercent() : -1;
+
+    st.wifiAvailable = SystemControls::RadioControlAvailable();
+    if (st.wifiAvailable) {
+        bool on = false;
+        if (SystemControls::QueryRadio(SystemControls::RadioKind::Wifi, on)) st.wifiOn = on;
+    }
+    st.bluetoothAvailable = st.wifiAvailable;  // 同一个 Radio 枚举决定两者可用性
+    if (st.bluetoothAvailable) {
+        bool on = false;
+        if (SystemControls::QueryRadio(SystemControls::RadioKind::Bluetooth, on)) st.bluetoothOn = on;
+    }
+
+    st.darkMode = SystemControls::QueryDarkMode();
+    st.taskbarTransparent = m_config.taskbarTransparent;
+    st.desktopIconsHidden = DesktopIcons::IsHidden();
+    st.autoHideDock = m_config.autoHideDock;
+    return st;
+}
+
+void DockWindow::ShowControlCenter() {
+    if (m_controlCenter.IsVisible()) {
+        m_controlCenter.Hide();
+        return;
+    }
+    m_contextMenu.Hide();
+    m_tooltip.HideImmediately();
+
+    // 锚点：控制中心图标的屏幕坐标（面板底部贴在该图标上方）
+    int anchorX = m_windowLeftPx + static_cast<int>(m_containerDipW * m_dpiScale * 0.5f);
+    int anchorY = m_windowTopPx + static_cast<int>(m_layout.plateY * m_dpiScale);
+    for (size_t i = 0; i < m_items.size() && i < m_layout.items.size(); ++i) {
+        if (m_items[i]->kind != DockSlotKind::ControlCenter) continue;
+        const auto& l = m_layout.items[i];
+        anchorX = m_windowLeftPx + static_cast<int>(std::lround(l.centerX * m_dpiScale));
+        anchorY = m_windowTopPx + static_cast<int>(std::lround(l.y * m_dpiScale));
+        break;
+    }
+
+    const ControlCenterState st = BuildControlCenterState();
+    m_controlCenter.Show(anchorX, anchorY, m_theme, m_dpiScale, st,
+                         [this](int action, float value) { HandleControlCenterAction(action, value); });
+    Wake();
+}
+
+void DockWindow::HandleControlCenterAction(int action, float value) {
+    switch (action) {
+        case kCcToggleWifi: {
+            bool on = false;
+            const bool known = SystemControls::QueryRadio(SystemControls::RadioKind::Wifi, on);
+            if (!known || !SystemControls::SetRadio(SystemControls::RadioKind::Wifi, !on)) {
+                // 系统不允许未打包应用直接控制无线，退回官方设置页，避免"点了没反应"。
+                SystemControls::OpenWifiSettings();
+            }
+            break;
+        }
+        case kCcToggleBluetooth: {
+            bool on = false;
+            const bool known = SystemControls::QueryRadio(SystemControls::RadioKind::Bluetooth, on);
+            if (!known || !SystemControls::SetRadio(SystemControls::RadioKind::Bluetooth, !on)) {
+                SystemControls::OpenBluetoothSettings();
+            }
+            break;
+        }
+        case kCcToggleDarkMode: {
+            const bool dark = SystemControls::QueryDarkMode();
+            if (!SystemControls::SetDarkMode(!dark)) SystemControls::OpenDisplaySettings();
+            break;
+        }
+        case kCcOpenNightLight:
+            SystemControls::OpenNightLightSettings();
+            break;
+        case kCcSetVolume:
+            SystemControls::SetVolumeLevel(value);
+            break;
+        case kCcSetBrightness:
+            SystemControls::SetBrightnessPercent(static_cast<int>(std::lround(value * 100.0f)));
+            break;
+        case kCcToggleTaskbarTransparent:
+            m_config.taskbarTransparent = !m_config.taskbarTransparent;
+            m_config.Save();
+            ApplyTaskbarAppearance();
+            break;
+        case kCcToggleDesktopIcons:
+            ToggleDesktopIcons();
+            break;
+        case kCcToggleAutoHideDock:
+            ToggleAutoHideDock();
+            break;
+        case kCcOpenSystemSettings:
+            Launcher::Launch(L"ms-settings:");
+            break;
+        default:
+            break;
+    }
+
+    // 动作后刷新面板状态（音量条、开关颜色、任务栏开关等）。
+    if (m_controlCenter.IsVisible()) {
+        m_controlCenter.UpdateState(BuildControlCenterState());
+    }
+}
+
+// ============================ 桌面图标双击切换 ============================
+
+void DockWindow::HandleDesktopDoubleClick(int screenX, int screenY) {
+    if (!m_config.doubleClickDesktopToggles) return;
+
+    const POINT pt{screenX, screenY};
+    // 精确判定：该点必须是桌面空白（不含任何桌面图标/小工具），否则双击图标会误触发。
+    if (!DesktopIcons::IsEmptyDesktopPoint(pt)) return;
+
+    const bool hidden = DesktopIcons::IsHidden();
+    DesktopIcons::SetHidden(!hidden);
+    m_config.hideDesktopIcons = !hidden;
+    m_config.Save();
+    LOG(L"DesktopIcons: 双击桌面空白 -> %s", !hidden ? L"隐藏图标" : L"显示图标");
+}
+
+// ============================ 任务栏透明 ============================
+
+void DockWindow::ApplyTaskbarAppearance() {
+    m_taskbarAppearance.Configure(m_config.taskbarTransparent, m_config.taskbarTransparency,
+                                  m_config.taskbarAcrylic);
 }
 
 void DockWindow::RegisterHotKey() {
@@ -1412,6 +1645,7 @@ void DockWindow::ResetDock() {
     RebuildPlate();
     RebuildVisuals();
     ApplyTaskbarMode();
+    ApplyTaskbarAppearance();
     SyncRunningApps();
     CheckOcclusion();
     RegisterHotKey();
@@ -1422,7 +1656,8 @@ void DockWindow::ShowItemContextMenu(size_t index, int anchorScreenX, int anchor
     if (index >= m_items.size()) return;
     const auto& item = *m_items[index];
     if (item.kind == DockSlotKind::Separator) return;
-    if (item.kind == DockSlotKind::Settings || item.kind == DockSlotKind::ShowDesktop) {
+    if (item.kind == DockSlotKind::Settings || item.kind == DockSlotKind::ShowDesktop ||
+        item.kind == DockSlotKind::Launchpad || item.kind == DockSlotKind::ControlCenter) {
         ShowGlobalContextMenu(anchorScreenX, anchorScreenY);
         return;
     }
@@ -1571,11 +1806,42 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
         {kGlobalCmdTaskbarBase + 0, L"保留原生任务栏", true, mode == TaskbarMode::Keep, false, false},
         {kGlobalCmdTaskbarBase + 1, L"避让工作区 (AppBar)", true, mode == TaskbarMode::AppBar, false, false},
         {kGlobalCmdTaskbarBase + 2, L"隐藏（退出自动恢复）", true, mode == TaskbarMode::Hide, false, false},
+        ContextMenuItem::Separator(),
+        {kGlobalCmdTaskbarTransparent, L"透明任务栏", true, m_config.taskbarTransparent, false, false},
+        {kGlobalCmdTaskbarOpacityBase + 0, L"透明度：完全透明", true, m_config.taskbarTransparency >= 100, false,
+         false},
+        {kGlobalCmdTaskbarOpacityBase + 1, L"透明度：较透明 60%", true, m_config.taskbarTransparency == 60, false,
+         false},
+        {kGlobalCmdTaskbarOpacityBase + 2, L"透明度：轻微 25%", true, m_config.taskbarTransparency == 25, false,
+         false},
+        {kGlobalCmdTaskbarOpacityBase + 3, L"透明度：不透明", true, m_config.taskbarTransparency == 0, false, false},
+        {kGlobalCmdTaskbarAcrylic, L"亚克力磨砂（Win10 1803+）", true, m_config.taskbarAcrylic, false, false},
+    };
+
+    const bool desktopHidden = DesktopIcons::IsHidden();
+
+    ContextMenuItem interfaceItem;
+    interfaceItem.label = L"界面元素";
+    interfaceItem.id = -1;
+    interfaceItem.children = {
+        {kGlobalCmdLaunchpad, L"打开启动台", true, false, false, false},
+        {kGlobalCmdControlCenter, L"打开控制中心", true, false, false, false},
+        ContextMenuItem::Separator(),
+        {kGlobalCmdDesktopIcons,
+         desktopHidden ? L"桌面图标：已隐藏（点击显示）" : L"桌面图标：显示中（点击隐藏）", true, false, false,
+         false},
+        {kGlobalCmdDesktopDoubleClick, L"双击桌面空白处切换桌面图标", true, m_config.doubleClickDesktopToggles,
+         false, false},
+        ContextMenuItem::Separator(),
+        {kGlobalCmdToggleLaunchpadIcon, L"启动台图标常驻 Dock", true, m_config.showLaunchpad, false, false},
+        {kGlobalCmdToggleControlCenterIcon, L"控制中心图标常驻 Dock", true, m_config.showControlCenter, false,
+         false},
     };
 
     std::vector<ContextMenuItem> menu = {
         {kGlobalCmdAddItem, L"+ 添加应用或文件到 Dock…", !m_config.lockDock, false, false, false},
         ContextMenuItem::Separator(),
+        std::move(interfaceItem),
         std::move(appearance),
         std::move(behavior),
         std::move(taskbar),
@@ -1639,6 +1905,54 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
             SetTaskbarMode(L"appbar");
         } else if (id == kGlobalCmdTaskbarBase + 2) {
             SetTaskbarMode(L"hide");
+        } else if (id == kGlobalCmdLaunchpad) {
+            ToggleLaunchpad();
+        } else if (id == kGlobalCmdControlCenter) {
+            ShowControlCenter();
+        } else if (id == kGlobalCmdDesktopIcons) {
+            ToggleDesktopIcons();
+        } else if (id == kGlobalCmdDesktopDoubleClick) {
+            m_config.doubleClickDesktopToggles = !m_config.doubleClickDesktopToggles;
+            m_config.Save();
+            if (m_config.doubleClickDesktopToggles) {
+                m_desktopTap.Start(m_renderHwnd, kDesktopDoubleClickMessage);
+            } else {
+                m_desktopTap.Stop();
+            }
+        } else if (id == kGlobalCmdTaskbarTransparent) {
+            m_config.taskbarTransparent = !m_config.taskbarTransparent;
+            m_config.Save();
+            ApplyTaskbarAppearance();
+        } else if (id >= kGlobalCmdTaskbarOpacityBase && id < kGlobalCmdTaskbarOpacityBase + 4) {
+            static const int kOpacity[4] = {100, 60, 25, 0};
+            m_config.taskbarTransparency = kOpacity[id - kGlobalCmdTaskbarOpacityBase];
+            m_config.taskbarTransparent = true;  // 选透明度即隐含开启
+            m_config.Save();
+            ApplyTaskbarAppearance();
+        } else if (id == kGlobalCmdTaskbarAcrylic) {
+            m_config.taskbarAcrylic = !m_config.taskbarAcrylic;
+            m_config.Save();
+            ApplyTaskbarAppearance();
+        } else if (id == kGlobalCmdToggleLaunchpadIcon) {
+            m_config.showLaunchpad = !m_config.showLaunchpad;
+            auto& ord = m_config.slotOrder;
+            ord.erase(std::remove(ord.begin(), ord.end(), L"launchpad"), ord.end());
+            if (m_config.showLaunchpad) ord.insert(ord.begin(), L"launchpad");
+            m_config.Save();
+            RebuildVisuals();
+            Wake();
+        } else if (id == kGlobalCmdToggleControlCenterIcon) {
+            m_config.showControlCenter = !m_config.showControlCenter;
+            auto& ord = m_config.slotOrder;
+            ord.erase(std::remove(ord.begin(), ord.end(), L"controlcenter"), ord.end());
+            if (m_config.showControlCenter) {
+                auto at = std::find(ord.begin(), ord.end(), L"settings");
+                if (at == ord.end()) at = ord.end();
+                ord.insert(at, L"controlcenter");
+            }
+            m_config.Save();
+            RebuildVisuals();
+            Wake();
         } else if (id == kGlobalCmdReload) {
             ReloadConfig(DockConfig::LoadOrCreateDefault());
         } else if (id == kGlobalCmdReset) {
@@ -2158,6 +2472,7 @@ LRESULT CALLBACK DockWindow::InputWndProc(HWND hwnd, UINT msg, WPARAM wParam, LP
 LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == m_taskbar.TaskbarCreatedMessage() && msg != 0) {
         m_taskbar.HandleTaskbarCreated();
+        m_taskbarAppearance.HandleExplorerRestart();
         RemoveTrayIcon();
         CreateTrayIcon();
         return 0;
@@ -2192,6 +2507,9 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         case kRecycleMessage:
             m_recycleBin.HandleNotify(wParam, lParam);
             return 0;
+        case kDesktopDoubleClickMessage:
+            HandleDesktopDoubleClick(static_cast<int>(wParam), static_cast<int>(lParam));
+            return 0;
         case kRecycleQueryDone:
             m_recycleBin.SetHasItems(wParam != 0);
             RefreshTrashIcon(wParam != 0);
@@ -2209,6 +2527,8 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 CheckOcclusion();
                 m_taskbar.EnforceHidden();
                 CheckMultiMonitorFollow();
+                // 任务栏着色补偿：自动隐藏滑入滑出 / explorer 重绘都会重置 accent。
+                m_taskbarAppearance.Tick(0.26f, m_taskbar.IsSystemTaskbarHidden());
             }
             return 0;
         case kTrayMessage:
@@ -2227,7 +2547,9 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             KillTimer(hwnd, kTimerOcclusion);
             m_windowTracker.Stop();
             m_recycleBin.Unregister();
+            m_desktopTap.Stop();
             m_taskbar.RestoreAll();
+            m_taskbarAppearance.Restore();
             RemoveTrayIcon();
             PostQuitMessage(0);
             return 0;
@@ -2328,7 +2650,17 @@ LRESULT DockWindow::HandleInputMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 if (pressedIdx >= 0 && pressedIdx == hit && static_cast<size_t>(hit) < m_items.size()) {
                     auto& item = *m_items[hit];
 
-                    if (item.kind == DockSlotKind::Settings) {
+                    // 启动台/控制中心打开时点击 Dock 上其它图标：先收掉浮层（Dock 窗口 NOACTIVATE 不会触发失活）。
+                    if (item.kind != DockSlotKind::Launchpad && m_launchpad.IsVisible()) m_launchpad.Hide();
+                    if (item.kind != DockSlotKind::ControlCenter && m_controlCenter.IsVisible()) {
+                        m_controlCenter.Hide();
+                    }
+
+                    if (item.kind == DockSlotKind::Launchpad) {
+                        ToggleLaunchpad();
+                    } else if (item.kind == DockSlotKind::ControlCenter) {
+                        ShowControlCenter();
+                    } else if (item.kind == DockSlotKind::Settings) {
                         // 打开 Dock 设置菜单（锚定在该图标正上方）
                         if (static_cast<size_t>(hit) < m_layout.items.size()) {
                             const auto& l = m_layout.items[hit];

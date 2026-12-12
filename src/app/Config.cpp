@@ -160,6 +160,15 @@ DockConfig DockConfig::LoadOrCreateDefault() {
     cfg.autoHideDock = ReadBoolOr(root, L"autoHideDock", cfg.autoHideDock);
     cfg.dockMoveMode = ReadBoolOr(root, L"dockMoveMode", cfg.dockMoveMode);
 
+    cfg.showLaunchpad = ReadBoolOr(root, L"showLaunchpad", cfg.showLaunchpad);
+    cfg.showControlCenter = ReadBoolOr(root, L"showControlCenter", cfg.showControlCenter);
+    cfg.doubleClickDesktopToggles =
+        ReadBoolOr(root, L"doubleClickDesktopToggles", cfg.doubleClickDesktopToggles);
+    cfg.taskbarTransparent = ReadBoolOr(root, L"taskbarTransparent", cfg.taskbarTransparent);
+    cfg.taskbarTransparency = static_cast<int>(
+        ReadFloatOr(root, L"taskbarTransparency", static_cast<float>(cfg.taskbarTransparency), 0.0f, 100.0f));
+    cfg.taskbarAcrylic = ReadBoolOr(root, L"taskbarAcrylic", cfg.taskbarAcrylic);
+
     cfg.hotkeyModifiers = static_cast<unsigned int>(
         ReadFloatOr(root, L"hotkeyModifiers", static_cast<float>(cfg.hotkeyModifiers), 0.0f, 0xFFFF));
     cfg.hotkeyKey = static_cast<unsigned int>(
@@ -196,6 +205,35 @@ DockConfig DockConfig::LoadOrCreateDefault() {
                     cfg.slotOrder.push_back(std::wstring(elem.GetString()));
                 }
             }
+        }
+    }
+
+    // 旧版配置迁移：老 slotOrder 里没有启动台/控制中心标记，按新版默认位置补进去，
+    // 否则升级后用户在 Dock 上永远看不到这两个新图标。
+    if (!cfg.slotOrder.empty()) {
+        auto hasToken = [&cfg](const wchar_t* token) {
+            for (const auto& t : cfg.slotOrder) {
+                if (t == token) return true;
+            }
+            return false;
+        };
+        if (cfg.showLaunchpad && !hasToken(L"launchpad")) {
+            cfg.slotOrder.insert(cfg.slotOrder.begin(), L"launchpad");
+        }
+        if (cfg.showControlCenter && !hasToken(L"controlcenter")) {
+            auto at = std::find(cfg.slotOrder.begin(), cfg.slotOrder.end(), L"settings");
+            if (at == cfg.slotOrder.end()) at = std::find(cfg.slotOrder.begin(), cfg.slotOrder.end(), L"desktop");
+            if (at == cfg.slotOrder.end()) at = cfg.slotOrder.end();
+            cfg.slotOrder.insert(at, L"controlcenter");
+        }
+        // 关闭了常驻图标则同步剔除，避免重新开启后残留重复项。
+        if (!cfg.showLaunchpad) {
+            cfg.slotOrder.erase(std::remove(cfg.slotOrder.begin(), cfg.slotOrder.end(), L"launchpad"),
+                               cfg.slotOrder.end());
+        }
+        if (!cfg.showControlCenter) {
+            cfg.slotOrder.erase(std::remove(cfg.slotOrder.begin(), cfg.slotOrder.end(), L"controlcenter"),
+                               cfg.slotOrder.end());
         }
     }
 
@@ -247,6 +285,13 @@ bool DockConfig::Save() const {
     root.Insert(L"autoStart", JsonValue::CreateBooleanValue(autoStart));
     root.Insert(L"autoHideDock", JsonValue::CreateBooleanValue(autoHideDock));
     root.Insert(L"dockMoveMode", JsonValue::CreateBooleanValue(dockMoveMode));
+
+    root.Insert(L"showLaunchpad", JsonValue::CreateBooleanValue(showLaunchpad));
+    root.Insert(L"showControlCenter", JsonValue::CreateBooleanValue(showControlCenter));
+    root.Insert(L"doubleClickDesktopToggles", JsonValue::CreateBooleanValue(doubleClickDesktopToggles));
+    root.Insert(L"taskbarTransparent", JsonValue::CreateBooleanValue(taskbarTransparent));
+    root.Insert(L"taskbarTransparency", JsonValue::CreateNumberValue(taskbarTransparency));
+    root.Insert(L"taskbarAcrylic", JsonValue::CreateBooleanValue(taskbarAcrylic));
 
     root.Insert(L"hotkeyModifiers", JsonValue::CreateNumberValue(hotkeyModifiers));
     root.Insert(L"hotkeyKey", JsonValue::CreateNumberValue(hotkeyKey));

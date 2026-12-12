@@ -18,13 +18,17 @@
 #include "render/GlassPlate.h"
 #include "render/GraphicsDevice.h"
 #include "shell/AppResolver.h"
+#include "shell/DesktopIcons.h"
 #include "shell/DropTarget.h"
 #include "shell/FullscreenDetector.h"
 #include "shell/IconExtractor.h"
 #include "shell/RecycleBin.h"
+#include "shell/TaskbarAppearance.h"
 #include "shell/TaskbarController.h"
 #include "shell/WindowTracker.h"
 #include "ui/ContextMenuWindow.h"
+#include "ui/ControlCenterWindow.h"
+#include "ui/LaunchpadWindow.h"
 
 class DockWindow {
 public:
@@ -138,6 +142,19 @@ private:
     void ToggleAutoHideDock();
     void ResetDock();
 
+    // ---- 启动台 / 控制中心 ----
+    void ShowLaunchpad();
+    void ToggleLaunchpad();
+    void ShowControlCenter();
+    ControlCenterState BuildControlCenterState() const;
+    void HandleControlCenterAction(int action, float value);
+
+    // ---- 桌面图标双击切换 ----
+    void HandleDesktopDoubleClick(int screenX, int screenY);
+
+    // ---- 任务栏透明 ----
+    void ApplyTaskbarAppearance();
+
     // 整栏位置边界钳制（保证底托不超出屏幕）
     void ClampDockOffsets();
     // 方向键微调位置：0=左 1=右 2=上 3=下
@@ -171,7 +188,11 @@ private:
     RecycleBin m_recycleBin;
     WindowTracker m_windowTracker;
     TaskbarController m_taskbar;
+    TaskbarAppearance m_taskbarAppearance;
     ContextMenuWindow m_contextMenu;
+    LaunchpadWindow m_launchpad;
+    ControlCenterWindow m_controlCenter;
+    DesktopDoubleClickWatcher m_desktopTap;
     DockDropTarget* m_dropTarget = nullptr;
 
     wuc::ContainerVisual m_dockStage{nullptr};

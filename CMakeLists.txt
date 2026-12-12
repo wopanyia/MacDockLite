@@ -43,4 +43,4 @@ target_link_options(MacDockLite PRIVATE
 target_link_libraries(MacDockLite PRIVATE
     d3d11 dxgi dxguid d2d1 dwrite dwmapi shcore shlwapi shell32
     ole32 oleaut32 uuid user32 gdi32 advapi32 windowscodecs propsys
-    comdlg32 CoreMessaging windowsapp)
+    comdlg32 CoreMessaging windowsapp wbemuuid)
