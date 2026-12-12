@@ -149,26 +149,37 @@ bool SystemControls::SetBrightnessPercent(int percent) {
     }
 
     winrt::com_ptr<IWbemClassObject> methodClass;
+    BSTR objectPath = nullptr;  // WMI 实例路径，ExecMethod 必须指定调哪个实例
     ULONG returned = 0;
-    if (enumerator->Next(0, 1, methodClass.put(), &returned) != S_OK || !returned || !methodClass) {
+    const HRESULT nextHr = enumerator->Next(WBEM_INFINITE, 1, methodClass.put(), &returned, &objectPath);
+    if (FAILED(nextHr) || !returned || !methodClass || !objectPath) {
+        if (objectPath) SysFreeString(objectPath);
         return false;
     }
 
     winrt::com_ptr<IWbemClassObject> inSignature;
     if (FAILED(methodClass->GetMethod(L"WmiSetBrightness", 0, inSignature.put(), nullptr)) ||
         !inSignature) {
+        SysFreeString(objectPath);
         return false;
     }
     winrt::com_ptr<IWbemClassObject> inParams;
-    if (FAILED(inSignature->SpawnInstance(0, inParams.put())) || !inParams) return false;
+    if (FAILED(inSignature->SpawnInstance(0, inParams.put())) || !inParams) {
+        SysFreeString(objectPath);
+        return false;
+    }
 
     _variant_t timeout(static_cast<long>(0));
     _variant_t brightness(static_cast<long>(std::clamp(percent, 0, 100)));
     inParams->Put(L"Timeout", 0, &timeout, 0);
     inParams->Put(L"Brightness", 0, &brightness, 0);
 
-    _bstr_t methodName(L"WmiSetBrightness");
-    const HRESULT hr = methodClass->ExecMethod(methodName, inParams.get(), 0, nullptr, nullptr);
+    // 方法必须由 IWbemServices::ExecMethod 执行（IWbemClassObject 只描述类，没有 ExecMethod）。
+    BSTR methodName = SysAllocString(L"WmiSetBrightness");
+    const HRESULT hr = services->ExecMethod(objectPath, methodName, 0, nullptr, inParams.get(), nullptr,
+                                            nullptr);
+    SysFreeString(methodName);
+    SysFreeString(objectPath);
     if (FAILED(hr)) {
         LOG(L"SystemControls: WmiSetBrightness 失败 hr=0x%08X", static_cast<unsigned>(hr));
         return false;

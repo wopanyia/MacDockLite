@@ -435,7 +435,6 @@ void DockWindow::ClampDockOffsets() {
         const float maxY = std::max(0.0f, ch - m_config.bottomMargin - plateThick);
         m_config.dockOffsetY = std::clamp(m_config.dockOffsetY, 0.0f, maxY);
     } else {
-        const bool isLeft = (ori == DockOrientation::Left);
         // 主轴竖直（dockOffsetX），副轴水平（dockOffsetY）。
         const float halfRangeY = std::max(0.0f, (ch - plateLen) * 0.5f);
         m_config.dockOffsetX = std::clamp(m_config.dockOffsetX, -halfRangeY, halfRangeY);

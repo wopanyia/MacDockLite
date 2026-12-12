@@ -1,5 +1,7 @@
 #include "pch.h"
 
+#include <oleacc.h>
+
 #include "core/Log.h"
 #include "shell/DesktopIcons.h"
 
@@ -88,13 +90,30 @@ bool DesktopIcons::IsDesktopWindowAt(POINT pt) {
 }
 
 bool DesktopIcons::IsEmptyDesktopPoint(POINT screenPt) {
-    winrt::com_ptr<IShellFolder> desktop;
-    if (FAILED(SHGetDesktopFolder(desktop.put())) || !desktop) return false;
+    const DesktopHandles h = LocateDesktop();
+    if (!h.listView) return false;
 
-    winrt::com_ptr<IShellItem> item;
-    // hwnd 传 nullptr 时 pt 按屏幕坐标解释；S_FALSE 表示该点没有任何 shell 项目。
-    const HRESULT hr = desktop->GetItemFromPoint(nullptr, screenPt, IID_PPV_ARGS(item.put()));
-    return hr == S_FALSE;
+    // 桌面图标列表的命中测试必须跨进程问 explorer 要，本地算不出来：
+    // 列表控件在 explorer.exe 里，LVM_HITTEST 传本地结构体指针是无效的（WM_USER 以上不封送）。
+    // 微软推荐的做法是走 MSAA：列表控件实现了 IAccessible，accHitTest 由系统跨进程封送。
+    winrt::com_ptr<IAccessible> acc;
+    if (FAILED(AccessibleObjectFromWindow(h.listView, static_cast<DWORD>(OBJID_CLIENT), IID_IAccessible,
+                                          reinterpret_cast<void**>(acc.put()))) ||
+        !acc) {
+        LOG(L"DesktopIcons: 取桌面 IAccessible 失败，本次双击不处理");
+        return false;  // 判不了就保守不触发，避免误伤
+    }
+
+    VARIANT result;
+    VariantInit(&result);
+    const HRESULT hr = acc->accHitTest(screenPt.x, screenPt.y, &result);
+    bool empty = false;
+    if (hr == S_OK) {
+        // VT_I4 + CHILDID_SELF：命中的是列表本体（空白区）；VT_DISPATCH：命中了某个图标项。
+        if (result.vt == VT_I4) empty = (result.lVal == CHILDID_SELF);
+    }
+    VariantClear(&result);
+    return empty;
 }
 
 DesktopDoubleClickWatcher::~DesktopDoubleClickWatcher() { Stop(); }
