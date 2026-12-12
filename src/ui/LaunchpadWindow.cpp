@@ -241,8 +241,8 @@ void LaunchpadWindow::UpdatePanelClip() {
     try {
         const auto& c = m_host->GetCompositor();
         auto geo = c.CreateRoundedRectangleGeometry();
-        geo.Size(wfn::Vector2{m_panelW * m_dpiScale, m_panelH * m_dpiScale});
-        geo.CornerRadius(wfn::Vector2{kCorner * m_dpiScale, kCorner * m_dpiScale});
+        geo.Size(wfn::float2{m_panelW * m_dpiScale, m_panelH * m_dpiScale});
+        geo.CornerRadius(wfn::float2{kCorner * m_dpiScale, kCorner * m_dpiScale});
         auto clip = c.CreateGeometricClip();
         clip.Geometry(geo);
         m_backdrop.Clip(clip);
