@@ -29,6 +29,8 @@ constexpr UINT kTrayId = 1001;
 
 constexpr UINT_PTR kTimerWindowSync = 1;
 constexpr UINT_PTR kTimerOcclusion = 2;
+constexpr UINT_PTR kTimerEdgeProbe = 3;   // 触边探测（光标轮询，不受 Z 序遮挡影响）
+constexpr UINT_PTR kTimerZFallback = DockZOrder::FallbackTimer;  // DockZOrder 事件钩子缺失时的兜底
 
 constexpr int kMenuCmdOpen = 100;
 constexpr int kMenuCmdPinToggle = 101;
@@ -59,6 +61,7 @@ constexpr int kGlobalCmdAutoHideDock = 2053;
 constexpr int kGlobalCmdRecordHotkey = 2054;
 constexpr int kGlobalCmdToggleHotkey = 2055;
 constexpr int kGlobalCmdDockMoveMode = 2056;
+constexpr int kGlobalCmdDockOnTop = 2057;  // Dock 始终置顶（默认关：窗口可盖住 Dock）
 // ---- 界面整合（启动台 / 控制中心 / 桌面图标 / 任务栏透明） ----
 constexpr int kGlobalCmdLaunchpad = 2060;
 constexpr int kGlobalCmdControlCenter = 2061;
@@ -243,13 +246,12 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
     RegisterClassExW(&wc);
 
     m_renderHwnd = CreateWindowExW(
-        WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST |
-            WS_EX_NOACTIVATE,
+        WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         kRenderClass, L"MacDock Lite", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, hInst, this);
     if (!m_renderHwnd) winrt::throw_last_error();
 
     m_inputHwnd = CreateWindowExW(
-        WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, kInputClass,
+        WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kInputClass,
         L"MacDock Lite Input", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, hInst, this);
     if (!m_inputHwnd) winrt::throw_last_error();
     LOG(L"[Create] windows created");
@@ -305,8 +307,10 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
 
     ShowWindow(m_renderHwnd, SW_SHOWNOACTIVATE);
     ShowWindow(m_inputHwnd, SW_SHOWNOACTIVATE);
-    SetWindowPos(m_inputHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    LOG(L"[Create] windows shown");
+    // Z 序交给 DockZOrder 管理：普通状态插在应用窗口之下（窗口能盖住 Dock），
+    // 只有触边/悬停/弹窗时才临时置顶。旧的「常驻 WS_EX_TOPMOST」就是「置顶压不下去」的根因。
+    m_zorder.Start(m_renderHwnd, m_inputHwnd);
+    LOG(L"[Create] zorder started");
 
     RebuildVisuals();
     LOG(L"[Create] visuals rebuilt: items=%zu plate=(%.1f,%.1f %.1fx%.1f)", m_items.size(), m_layout.plateX,
@@ -319,6 +323,9 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
     LOG(L"[Create] window tracker started, items=%zu", m_items.size());
 
     SetTimer(m_renderHwnd, kTimerOcclusion, 260, nullptr);
+    // 触边探测：90ms 轮询光标。Dock 在普通层时触边条可能被窗口盖住，
+    // 收不到 WM_MOUSEMOVE，必须靠光标位置判定（Lume 用全局鼠标钩子，这里用更轻的轮询）。
+    SetTimer(m_renderHwnd, kTimerEdgeProbe, 90, nullptr);
     CreateTrayIcon();
     RegisterHotKey();
     ApplyTaskbarAppearance();
@@ -342,6 +349,7 @@ void DockWindow::ReloadConfig(const DockConfig& config) {
     SyncRunningApps();
     CheckOcclusion();
     RegisterHotKey();
+    SyncZOrderState();
 
     if (m_config.doubleClickDesktopToggles) {
         if (!m_desktopTap.IsRunning()) m_desktopTap.Start(m_renderHwnd, kDesktopDoubleClickMessage);
@@ -412,7 +420,7 @@ void DockWindow::UpdateMonitorMetrics(HMONITOR preferredMonitor) {
     m_containerDipW = static_cast<float>(m_windowWidthPx) / m_dpiScale;
     m_containerDipH = static_cast<float>(m_windowHeightPx) / m_dpiScale;
 
-    SetWindowPos(m_renderHwnd, HWND_TOPMOST, m_windowLeftPx, m_windowTopPx, m_windowWidthPx,
+    SetWindowPos(m_renderHwnd, nullptr, m_windowLeftPx, m_windowTopPx, m_windowWidthPx,
                  m_windowHeightPx, SWP_NOACTIVATE);
     m_lastInputRectPx = {};
 }
@@ -920,6 +928,66 @@ void DockWindow::CheckOcclusion() {
     }
 }
 
+void DockWindow::ProbeEdge() {
+    POINT pt{};
+    if (!GetCursorPos(&pt)) return;
+
+    const DockOrientation ori = DockLayout::ParseOrientation(m_config.dockPosition);
+    const bool insideMonitor = pt.x >= m_monitorLeftPx && pt.x < m_monitorRightPx &&
+                               pt.y >= m_monitorTopPx && pt.y < m_monitorBottomPx;
+
+    // 距停靠边的像素数。负值/超大值都表示「不在边缘」。
+    int dist = 0x7fffffff;
+    if (insideMonitor) {
+        if (ori == DockOrientation::Bottom) {
+            dist = m_monitorBottomPx - pt.y;
+        } else if (ori == DockOrientation::Left) {
+            dist = pt.x - m_monitorLeftPx;
+        } else {
+            dist = m_monitorRightPx - pt.x;
+        }
+    }
+
+    // 关键防抖：进入 3px 才算触边，离开 10px 才解除。
+    // Lume 用「上升沿」触发一次召唤；这里给一个区间，光标在边缘小幅抖动不会反复触发。
+    if (dist <= 3) {
+        m_edgeHeld = true;
+    } else if (dist > 10) {
+        m_edgeHeld = false;
+    }
+
+    // 光标是否落在「当前真正可见的面板」上（面板已滑走时不算，避免隐形区域吸附鼠标）。
+    bool overPlate = false;
+    if (m_hideProgress.value < 0.55f) {
+        RECT r{};
+        r.left = m_windowLeftPx + static_cast<LONG>(std::lround(m_layout.plateX * m_dpiScale));
+        r.top = m_windowTopPx + static_cast<LONG>(std::lround(m_layout.plateY * m_dpiScale));
+        r.right = m_windowLeftPx +
+                  static_cast<LONG>(std::lround((m_layout.plateX + m_layout.plateWidth) * m_dpiScale));
+        r.bottom = m_windowTopPx +
+                   static_cast<LONG>(std::lround((m_layout.plateY + m_layout.plateHeight) * m_dpiScale));
+        InflateRect(&r, 12, 12);
+        overPlate = PtInRect(&r, pt) != FALSE;
+    }
+    m_cursorOverPlate = overPlate;
+
+    SyncZOrderState();
+}
+
+void DockWindow::SyncZOrderState() {
+    if (m_config.dockOnTop) {  // 用户显式选择「始终置顶」（老行为）
+        m_zorder.SetSummoned(true);
+        return;
+    }
+    const bool busy = m_dragPhase == DragPhase::Active || m_extDropActive || m_contextMenu.IsVisible();
+    // 触边、悬停面板、交互中、快捷键呼出、智能隐藏的临时展开 → 临时置顶；
+    // 其余时间回到普通层，任何应用窗口都能自然盖住 Dock。
+    bool wantTop = m_edgeHeld || m_cursorOverPlate || busy || m_hotkeyRevealActive || m_revealActive;
+    // 自动隐藏模式下，收起动画没走完之前保持置顶，否则会看到它「半路掉到窗口后面」。
+    if (m_config.autoHideDock && m_hideProgress.value < 0.95f) wantTop = true;
+    m_zorder.SetSummoned(wantTop);
+}
+
 void DockWindow::CheckMultiMonitorFollow() {
     if (!m_config.followMouseMonitor || m_dragPhase == DragPhase::Active || m_contextMenu.IsVisible()) {
         return;
@@ -1421,11 +1489,16 @@ void DockWindow::ToggleAutoStart() {
 void DockWindow::ToggleAutoHideDock() {
     m_config.autoHideDock = !m_config.autoHideDock;
     m_config.Save();
+    // 切模式时把触边/驻留状态清零，避免带着上一次的判定进入新模式。
+    m_edgeHeld = false;
+    m_autoHideLinger = 0.0f;
+    m_inputBandShrunk = false;
     if (!m_config.autoHideDock) {
         m_hotkeyRevealActive = false;
         m_hotkeyRevealTimer = 0.0f;
     }
     CheckOcclusion();
+    SyncZOrderState();
     Wake();
 }
 
@@ -1450,12 +1523,10 @@ void DockWindow::ShowLaunchpad() {
         Wake();
     });
 
-    // 启动台是全屏 topmost 窗口，Dock 需要重新提到它上层（macOS 上 Dock 也浮在启动台之上）。
-    if (m_inputHwnd) {
-        m_lastInputRectPx = {};
-        SyncInputWindowBounds(m_layout);
-        SetWindowPos(m_inputHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    }
+    // 启动台是全屏窗口：Dock 保持普通层（被它盖住，与 macOS 一致），
+    // 不再显式抬到 topmost —— 否则关掉启动台后 Dock 会「卡」在最上层。
+    m_lastInputRectPx = {};
+    SyncInputWindowBounds(m_layout);
     Wake();
 }
 
@@ -1504,7 +1575,7 @@ void DockWindow::HandleDesktopDoubleClick(int screenX, int screenY) {
 // ============================ 任务栏透明 ============================
 
 void DockWindow::ApplyTaskbarAppearance() {
-    // 只剩「系统原生透明效果」一条路径（改注册表 + 广播），从不触碰任务栏窗口。
+    // 透明走 Lume 的 Classic 着色路径（只对顶层 Shell_TrayWnd 施加 accent，带还原存档 + 熔断）。
     const bool visible = (m_config.taskbarMode != L"hide");
     if (!visible && m_config.taskbarTransparent) {
         static bool logged = false;
@@ -1574,6 +1645,7 @@ void DockWindow::ResetDock() {
     SyncRunningApps();
     CheckOcclusion();
     RegisterHotKey();
+    SyncZOrderState();
     Wake();
 }
 
@@ -1717,6 +1789,7 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
         {kGlobalCmdFollowMouse, L"跟随鼠标切换屏幕", true, m_config.followMouseMonitor, false, false},
         {kGlobalCmdSmartHide, L"智能自动隐藏", true, m_config.smartHide, false, false},
         {kGlobalCmdAutoHideDock, L"自动隐藏 Dock（触边/快捷键呼出）", true, m_config.autoHideDock, false, false},
+        {kGlobalCmdDockOnTop, L"Dock 始终置顶（关=窗口可盖住 Dock）", true, m_config.dockOnTop, false, false},
         {kGlobalCmdToggleHotkey, L"启用快捷键呼出 Dock", true, m_config.hotkeyEnabled, false, false},
         {kGlobalCmdDockMoveMode, L"Dock 位置微调（方向键移动，用完请关闭）", true, m_config.dockMoveMode,
          false, false},
@@ -1735,8 +1808,8 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
         {kGlobalCmdTaskbarBase + 1, L"避让工作区 (AppBar)", true, mode == TaskbarMode::AppBar, false, false},
         {kGlobalCmdTaskbarBase + 2, L"隐藏（退出自动恢复）", true, mode == TaskbarMode::Hide, false, false},
         ContextMenuItem::Separator(),
-        // 只改系统偏好（HKCU EnableTransparency），由 explorer 自己应用，零崩溃风险。
-        {kGlobalCmdTaskbarTransparent, L"透明效果（系统原生）", keepMode, m_config.taskbarTransparent,
+        // 任务栏着色：只对顶层 Shell_TrayWnd 施加 accent（Lume 的 Classic 参数），带还原与熔断。
+        {kGlobalCmdTaskbarTransparent, L"透明效果（任务栏着色）", keepMode, m_config.taskbarTransparent,
          false, false},
         {kGlobalCmdTaskbarRestoreAll, L"恢复任务栏默认外观", true, false, false, false},
     };
@@ -1803,6 +1876,11 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
             ToggleSmartHide();
         } else if (id == kGlobalCmdAutoHideDock) {
             ToggleAutoHideDock();
+        } else if (id == kGlobalCmdDockOnTop) {
+            m_config.dockOnTop = !m_config.dockOnTop;
+            m_config.Save();
+            SyncZOrderState();
+            LOG(L"DockWindow: Dock 始终置顶 = %d", m_config.dockOnTop ? 1 : 0);
         } else if (id == kGlobalCmdToggleHotkey) {
             m_config.hotkeyEnabled = !m_config.hotkeyEnabled;
             m_config.Save();
@@ -2049,10 +2127,23 @@ bool DockWindow::Step(float dt) {
 
     // 自动隐藏模式：Dock 贴边收起，鼠标触边或快捷键唤出。
     if (m_config.autoHideDock) {
-        // 触边唤出：鼠标贴近停靠边缘即显示（与智能隐藏触边逻辑一致）。
-        const bool edgeHover = m_pointerInside;
-        const bool wantShow = m_hotkeyRevealActive || edgeHover || interactiveBusy;
-        m_hideProgress.target = wantShow ? 0.0f : 1.0f;
+        // 显隐判定完全改用「光标位置」（m_edgeHeld / m_cursorOverPlate），
+        // 不再用窗口内的 mouse enter/leave。旧实现用 m_pointerInside：
+        // 面板滑入时输入窗口跟着变，光标瞬间落到窗口外 → mouse leave → 收起 →
+        // 光标又落到窗口内 → 再唤出，形成「一直闪跳」的自激回路。
+        const bool wantShow = m_edgeHeld || m_cursorOverPlate || m_hotkeyRevealActive || interactiveBusy;
+        if (wantShow) {
+            m_autoHideLinger = 0.0f;
+            m_hideProgress.target = 0.0f;
+        } else {
+            // 收起前驻留 0.15 秒：光标擦过边缘不会立刻收，避免一来一回地抖。
+            m_autoHideLinger += dt;
+            if (m_autoHideLinger >= 0.15f) {
+                m_hideProgress.target = 1.0f;
+            } else {
+                animating = true;
+            }
+        }
     } else {
         // 非自动隐藏：沿用智能隐藏 / 触边唤出状态机。
         const bool keepVisible =
@@ -2234,6 +2325,8 @@ bool DockWindow::Step(float dt) {
 
     animating |= m_tooltip.Step(dt);
     animating |= m_effects.Step(dt);
+    // Z 序跟随显隐状态：只在状态翻转时真正动窗口（SetSummoned 内部去重）。
+    SyncZOrderState();
     return animating;
 }
 
@@ -2298,7 +2391,16 @@ void DockWindow::SyncInputWindowBounds(const DockLayoutResult& layout) {
     LONG right = m_windowLeftPx + static_cast<LONG>(std::ceil(layout.interactiveRight * m_dpiScale));
     LONG bottom = m_windowTopPx + static_cast<LONG>(std::ceil(layout.interactiveBottom * m_dpiScale));
 
-    if (m_hideProgress.value > 0.80f && !m_revealActive) {
+    // 输入窗口收缩成 3px 触边条时用滞回：收缩 0.97 / 展开 0.90。
+    // 单阈值（旧实现的 0.80）会让窗口在弹簧震动时反复伸缩，每次伸缩都可能
+    // 触发一次 enter/leave，是「一直闪跳」的第二个来源。
+    if (m_inputBandShrunk) {
+        if (m_hideProgress.value < 0.90f) m_inputBandShrunk = false;
+    } else if (m_hideProgress.value > 0.97f && !m_revealActive) {
+        m_inputBandShrunk = true;
+    }
+
+    if (m_inputBandShrunk && !m_revealActive) {
         // 隐藏状态下只留 3px 触边唤醒条。
         if (layout.orientation == DockOrientation::Bottom) {
             top = m_monitorBottomPx - 3;
@@ -2317,7 +2419,8 @@ void DockWindow::SyncInputWindowBounds(const DockLayoutResult& layout) {
         return;
     }
     m_lastInputRectPx = {left, top, right, bottom};
-    SetWindowPos(m_inputHwnd, HWND_TOPMOST, left, top, std::max<LONG>(1, right - left),
+    // 不改 Z 序（nullptr）：Z 序统一由 DockZOrder 管理，这里只改位置尺寸。
+    SetWindowPos(m_inputHwnd, nullptr, left, top, std::max<LONG>(1, right - left),
                  std::max<LONG>(1, bottom - top), SWP_NOACTIVATE);
 }
 
@@ -2431,6 +2534,22 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         m_taskbar.HandleTaskbarCreated();
         RemoveTrayIcon();
         CreateTrayIcon();
+        // 任务栏重建后先判熔断：60 秒内重启 2 次说明任务栏被反复打崩，
+        // 立刻停止着色并把开关写回配置（宁可没有透明，也不能黑闪）。
+        if (m_taskbarAppearance.NoteExplorerRestart()) {
+            if (m_config.taskbarTransparent) {
+                m_config.taskbarTransparent = false;
+                m_config.Save();
+            }
+            ShowTrayBalloon(L"任务栏透明已自动停用",
+                            L"检测到资源管理器在 60 秒内反复重启，说明当前系统不接受任务栏着色。"
+                            L"已停止着色并关闭开关，Dock 其他功能不受影响。");
+        }
+        m_taskbarAppearance.OnTaskbarCreated();
+        return 0;
+    }
+    if (msg == DockZOrder::Message) {
+        m_zorder.Place();
         return 0;
     }
 
@@ -2483,6 +2602,13 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 CheckOcclusion();
                 m_taskbar.EnforceHidden();
                 CheckMultiMonitorFollow();
+                // 任务栏透明低频补偿（4 秒一次，避免高频发未文档化消息）。
+                m_zTickAccum += 0.26f;
+                m_taskbarAppearance.Tick(0.26f);
+            } else if (wParam == kTimerEdgeProbe) {
+                ProbeEdge();
+            } else if (wParam == kTimerZFallback) {
+                m_zorder.Place();
             }
             return 0;
         case kTrayMessage:
@@ -2499,6 +2625,8 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             LOG(L"[Render] WM_DESTROY received");
             KillTimer(hwnd, kTimerWindowSync);
             KillTimer(hwnd, kTimerOcclusion);
+            KillTimer(hwnd, kTimerEdgeProbe);
+            m_zorder.Stop();
             m_windowTracker.Stop();
             m_recycleBin.Unregister();
             m_desktopTap.Stop();

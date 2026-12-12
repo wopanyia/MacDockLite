@@ -158,6 +158,7 @@ DockConfig DockConfig::LoadOrCreateDefault() {
     cfg.hideDesktopIcons = ReadBoolOr(root, L"hideDesktopIcons", cfg.hideDesktopIcons);
     cfg.autoStart = ReadBoolOr(root, L"autoStart", cfg.autoStart);
     cfg.autoHideDock = ReadBoolOr(root, L"autoHideDock", cfg.autoHideDock);
+    cfg.dockOnTop = ReadBoolOr(root, L"dockOnTop", cfg.dockOnTop);
     cfg.dockMoveMode = ReadBoolOr(root, L"dockMoveMode", cfg.dockMoveMode);
 
     cfg.showLaunchpad = ReadBoolOr(root, L"showLaunchpad", cfg.showLaunchpad);
@@ -281,6 +282,7 @@ bool DockConfig::Save() const {
     root.Insert(L"hideDesktopIcons", JsonValue::CreateBooleanValue(hideDesktopIcons));
     root.Insert(L"autoStart", JsonValue::CreateBooleanValue(autoStart));
     root.Insert(L"autoHideDock", JsonValue::CreateBooleanValue(autoHideDock));
+    root.Insert(L"dockOnTop", JsonValue::CreateBooleanValue(dockOnTop));
     root.Insert(L"dockMoveMode", JsonValue::CreateBooleanValue(dockMoveMode));
 
     root.Insert(L"showLaunchpad", JsonValue::CreateBooleanValue(showLaunchpad));

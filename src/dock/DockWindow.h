@@ -14,6 +14,7 @@
 #include "dock/DockEffects.h"
 #include "dock/DockLayout.h"
 #include "dock/DockTooltip.h"
+#include "dock/DockZOrder.h"
 #include "render/CompositionHost.h"
 #include "render/GlassPlate.h"
 #include "render/GraphicsDevice.h"
@@ -99,6 +100,10 @@ private:
     void SyncRunningApps();
     void CheckOcclusion();
     void CheckMultiMonitorFollow();
+    // 触边探测（移植 Lume DockSummonEdge）：用光标位置而不是窗口命中判定。
+    void ProbeEdge();
+    // 依据当前状态决定是否需要临时置顶。
+    void SyncZOrderState();
     void ApplyLayout(const DockLayoutResult& layout);
     void SyncInputWindowBounds(const DockLayoutResult& layout);
     void ApplyTheme(const Theme& theme);
@@ -276,4 +281,12 @@ private:
     bool m_hotkeyRevealEngaged = false; // 鼠标已经到达过 Dock：此后由鼠标进出决定显隐
     float m_hotkeyRevealLeaveSec = 0.0f;// 鼠标离开 Dock 后的收起延迟计时
     bool m_recordingHotkey = false;     // 正在录制快捷键
+
+    // ---- 触边呼出（移植 Lume DockSummonEdge）----
+    DockZOrder m_zorder;
+    bool m_edgeHeld = false;       // 光标停留在停靠边附近（进 2px 触发，退 8px 解除）
+    bool m_cursorOverPlate = false;// 光标落在「当前可见的 Dock 面板」上
+    bool m_inputBandShrunk = false;// 输入窗口是否已收缩成 3px 触边条（带滞回）
+    float m_autoHideLinger = 0.0f; // 收起前的驻留计时，防抖
+    float m_zTickAccum = 0.0f;     // 任务栏透明补偿计时
 };

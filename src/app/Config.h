@@ -58,6 +58,11 @@ struct DockConfig {
     bool hideDesktopIcons = false;    // 桌面图标是否已隐藏（由桌面按钮切换）
     bool autoStart = false;           // 开机自动启动
     bool autoHideDock = false;        // 自动隐藏 Dock：平时贴边收起，触边/快捷键呼出
+    // Dock 始终置顶：默认 **关闭**。
+    // 关闭时 Dock 待在普通 Z 序层（插到最上层应用窗口之下），任何窗口都能自然盖住它，
+    // 触边或鼠标停到 Dock 上才临时置顶 —— 与 Lume 的行为一致。
+    // 打开则退回旧版「常驻 TOPMOST」，会一直压在窗口上面。
+    bool dockOnTop = false;
     bool dockMoveMode = false;        // 位置微调模式：开启后用方向键移动整个 Dock（替代鼠标拖动）
 
     // ---- 启动台 / 控制中心 / 桌面图标 ----
