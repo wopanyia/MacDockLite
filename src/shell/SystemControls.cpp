@@ -149,13 +149,19 @@ bool SystemControls::SetBrightnessPercent(int percent) {
     }
 
     winrt::com_ptr<IWbemClassObject> methodClass;
-    BSTR objectPath = nullptr;  // WMI 实例路径，ExecMethod 必须指定调哪个实例
     ULONG returned = 0;
-    const HRESULT nextHr = enumerator->Next(WBEM_INFINITE, 1, methodClass.put(), &returned, &objectPath);
-    if (FAILED(nextHr) || !returned || !methodClass || !objectPath) {
-        if (objectPath) SysFreeString(objectPath);
-        return false;
+    const HRESULT nextHr = enumerator->Next(WBEM_INFINITE, 1, methodClass.put(), &returned);
+    if (FAILED(nextHr) || !returned || !methodClass) return false;
+
+    // ExecMethod 必须指定调用哪个实例，实例路径从 WMI 对象的 __PATH 系统属性取。
+    VARIANT pathVar;
+    VariantInit(&pathVar);
+    BSTR objectPath = nullptr;
+    if (SUCCEEDED(methodClass->Get(L"__PATH", 0, &pathVar, nullptr, nullptr)) && pathVar.vt == VT_BSTR) {
+        objectPath = SysAllocString(pathVar.bstrVal);
     }
+    VariantClear(&pathVar);
+    if (!objectPath) return false;
 
     winrt::com_ptr<IWbemClassObject> inSignature;
     if (FAILED(methodClass->GetMethod(L"WmiSetBrightness", 0, inSignature.put(), nullptr)) ||
