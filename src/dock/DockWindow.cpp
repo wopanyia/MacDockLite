@@ -1,5 +1,7 @@
 #include "pch.h"
 
+#include <cwchar>
+
 #include "core/Log.h"
 #include "core/MathUtil.h"
 #include "core/StringUtil.h"
@@ -67,6 +69,8 @@ constexpr int kGlobalCmdTaskbarOpacityBase = 2065;  // +0 100% / +1 60% / +2 25%
 constexpr int kGlobalCmdTaskbarAcrylic = 2070;
 constexpr int kGlobalCmdToggleLaunchpadIcon = 2071;
 constexpr int kGlobalCmdToggleControlCenterIcon = 2072;
+constexpr int kGlobalCmdTaskbarAccentMode = 2073;   // 实验性「深度透明」总开关（默认关，带熔断）
+constexpr int kGlobalCmdTaskbarRestoreAll = 2074;   // 一键恢复任务栏默认外观
 
 constexpr int kHotkeyIdBase = 1;
 
@@ -214,6 +218,8 @@ DockWindow::~DockWindow() {
     RevokeExternalDropTarget();
     RemoveTrayIcon();
     UnregisterHotKey();
+    // 先停控制中心的后台线程，避免它在 WMI 对象被释放后还在用。
+    m_controlCenter.Shutdown();
     // 必须在 CoUninitialize 之前释放缓存的 WMI COM 对象（否则退出时静态析构会踩空）。
     SystemControls::Shutdown();
     if (m_inputHwnd) DestroyWindow(m_inputHwnd);
@@ -283,6 +289,16 @@ void DockWindow::Create(HINSTANCE hInst, const DockConfig& config, WakeCallback 
     LOG(L"[Create] controlCenter initialized");
     m_taskbarAppearance.Initialize();
     LOG(L"[Create] taskbarAppearance initialized (supported=%d)", m_taskbarAppearance.Supported() ? 1 : 0);
+    // 熔断兜底：深度透明一旦把 explorer 打崩，立刻自停并把配置写回 false。
+    // 这样即使用户什么都不做，下次启动也不会再触发同样的崩溃循环。
+    m_taskbarAppearance.SetCircuitBreakCallback([this]() {
+        m_config.taskbarAccentMode = false;
+        m_config.taskbarTransparent = false;
+        m_config.Save();
+        ShowTrayBalloon(L"深度透明已自动停用",
+                        L"检测到资源管理器在短时间内反复重启，说明当前系统不支持任务栏深度着色。"
+                        L"已自动关闭并写入配置，Dock 其他功能不受影响。");
+    });
 
     m_dockStage.Children().InsertAtTop(m_plate.Root());
     m_dockStage.Children().InsertAtTop(m_itemsLayer);
@@ -1458,36 +1474,6 @@ void DockWindow::ShowLaunchpad() {
 
 // ============================ 控制中心 ============================
 
-ControlCenterState DockWindow::BuildControlCenterState() const {
-    ControlCenterState st;
-
-    SystemControls::VolumeState vol;
-    if (SystemControls::QueryVolume(vol)) {
-        st.volumeAvailable = vol.available;
-        st.volume = vol.level;
-        st.muted = vol.muted;
-    }
-    st.brightnessAvailable = SystemControls::BrightnessAvailable();
-    st.brightness = st.brightnessAvailable ? SystemControls::BrightnessPercent() : -1;
-
-    st.wifiAvailable = SystemControls::RadioControlAvailable();
-    if (st.wifiAvailable) {
-        bool on = false;
-        if (SystemControls::QueryRadio(SystemControls::RadioKind::Wifi, on)) st.wifiOn = on;
-    }
-    st.bluetoothAvailable = st.wifiAvailable;  // 同一个 Radio 枚举决定两者可用性
-    if (st.bluetoothAvailable) {
-        bool on = false;
-        if (SystemControls::QueryRadio(SystemControls::RadioKind::Bluetooth, on)) st.bluetoothOn = on;
-    }
-
-    st.darkMode = SystemControls::QueryDarkMode();
-    st.taskbarTransparent = m_config.taskbarTransparent;
-    st.desktopIconsHidden = DesktopIcons::IsHidden();
-    st.autoHideDock = m_config.autoHideDock;
-    return st;
-}
-
 void DockWindow::ShowControlCenter() {
     if (m_controlCenter.IsVisible()) {
         m_controlCenter.Hide();
@@ -1507,67 +1493,9 @@ void DockWindow::ShowControlCenter() {
         break;
     }
 
-    const ControlCenterState st = BuildControlCenterState();
-    m_controlCenter.Show(anchorX, anchorY, m_theme, m_dpiScale, st,
-                         [this](int action, float value) { HandleControlCenterAction(action, value); });
+    // 面板自己持有系统状态与后台线程，宿主不再下发快照。
+    m_controlCenter.Show(anchorX, anchorY, m_theme, m_dpiScale);
     Wake();
-}
-
-void DockWindow::HandleControlCenterAction(int action, float value) {
-    switch (action) {
-        case kCcToggleWifi: {
-            bool on = false;
-            const bool known = SystemControls::QueryRadio(SystemControls::RadioKind::Wifi, on);
-            if (!known || !SystemControls::SetRadio(SystemControls::RadioKind::Wifi, !on)) {
-                // 系统不允许未打包应用直接控制无线，退回官方设置页，避免"点了没反应"。
-                SystemControls::OpenWifiSettings();
-            }
-            break;
-        }
-        case kCcToggleBluetooth: {
-            bool on = false;
-            const bool known = SystemControls::QueryRadio(SystemControls::RadioKind::Bluetooth, on);
-            if (!known || !SystemControls::SetRadio(SystemControls::RadioKind::Bluetooth, !on)) {
-                SystemControls::OpenBluetoothSettings();
-            }
-            break;
-        }
-        case kCcToggleDarkMode: {
-            const bool dark = SystemControls::QueryDarkMode();
-            if (!SystemControls::SetDarkMode(!dark)) SystemControls::OpenDisplaySettings();
-            break;
-        }
-        case kCcOpenNightLight:
-            SystemControls::OpenNightLightSettings();
-            break;
-        case kCcSetVolume:
-            SystemControls::SetVolumeLevel(value);
-            break;
-        case kCcSetBrightness:
-            SystemControls::SetBrightnessPercent(static_cast<int>(std::lround(value * 100.0f)));
-            break;
-        case kCcToggleTaskbarTransparent:
-            m_config.taskbarTransparent = !m_config.taskbarTransparent;
-            m_config.Save();
-            ApplyTaskbarAppearance();
-            break;
-        case kCcToggleDesktopIcons:
-            ToggleDesktopIcons();
-            break;
-        case kCcToggleAutoHideDock:
-            ToggleAutoHideDock();
-            break;
-        case kCcOpenSystemSettings:
-            Launcher::Launch(L"ms-settings:");
-            break;
-        default:
-            break;
-    }
-
-    // 动作后刷新面板状态（音量条、开关颜色、任务栏开关等）。
-    if (m_controlCenter.IsVisible()) {
-        m_controlCenter.UpdateState(BuildControlCenterState());
-    }
 }
 
 // ============================ 桌面图标双击切换 ============================
@@ -1589,19 +1517,22 @@ void DockWindow::HandleDesktopDoubleClick(int screenX, int screenY) {
 // ============================ 任务栏透明 ============================
 
 void DockWindow::ApplyTaskbarAppearance() {
-    // 任务栏被我们隐藏时不做任何着色：看不见的窗口不需要改观感，
+    // 任务栏被我们隐藏时不做任何改动：看不见的窗口不需要改观感，
     // 而且往「我们正在反复 ShowWindow 的窗口」发未文档化消息风险极高（曾把 explorer 打崩）。
     const bool visible = (m_config.taskbarMode != L"hide");
     if (!visible && m_config.taskbarTransparent) {
         static bool logged = false;
         if (!logged) {
-            LOG(L"TaskbarAppearance: 任务栏处于「隐藏」模式，透明着色已跳过；"
+            LOG(L"TaskbarAppearance: 任务栏处于「隐藏」模式，透明已跳过；"
                 L"如需透明请先把任务栏模式改为「保留原生任务栏」");
             logged = true;
         }
     }
+    // 深度透明属于实验特性：必须同时满足「用户显式开启」+「任务栏可见」。
+    // 项目默认走系统原生透明效果（改注册表），不触碰任务栏窗口，因此不会崩 explorer。
     m_taskbarAppearance.Configure(visible && m_config.taskbarTransparent,
-                                  m_config.taskbarTransparency, m_config.taskbarAcrylic);
+                                  m_config.taskbarTransparency, m_config.taskbarAcrylic,
+                                  m_config.taskbarAccentMode);
 }
 
 void DockWindow::RegisterHotKey() {
@@ -1814,20 +1745,36 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
     ContextMenuItem taskbar;
     taskbar.label = L"任务栏";
     taskbar.id = -1;
+
+    const bool accentOk = m_taskbarAppearance.AccentSupported();
+    const bool accentBroken = m_taskbarAppearance.CircuitBroken();
+    const bool deepOn = m_config.taskbarAccentMode && accentOk && !accentBroken;
+    const bool keepMode = (mode == TaskbarMode::Keep);
+
     taskbar.children = {
-        {kGlobalCmdTaskbarBase + 0, L"保留原生任务栏", true, mode == TaskbarMode::Keep, false, false},
+        {kGlobalCmdTaskbarBase + 0, L"保留原生任务栏", true, keepMode, false, false},
         {kGlobalCmdTaskbarBase + 1, L"避让工作区 (AppBar)", true, mode == TaskbarMode::AppBar, false, false},
         {kGlobalCmdTaskbarBase + 2, L"隐藏（退出自动恢复）", true, mode == TaskbarMode::Hide, false, false},
         ContextMenuItem::Separator(),
-        {kGlobalCmdTaskbarTransparent, L"透明任务栏", true, m_config.taskbarTransparent, false, false},
-        {kGlobalCmdTaskbarOpacityBase + 0, L"透明度：完全透明", true, m_config.taskbarTransparency >= 100, false,
+        // 默认路径：只改系统偏好（HKCU EnableTransparency），由 explorer 自己应用，零崩溃风险。
+        {kGlobalCmdTaskbarTransparent, L"透明效果（系统原生 · 安全）", keepMode, m_config.taskbarTransparent,
+         false, false},
+        ContextMenuItem::Separator(),
+        // 实验路径：需要显式开启，开启后由熔断器兜底。
+        {kGlobalCmdTaskbarAccentMode,
+         accentBroken ? L"⚠ 深度透明：已因崩溃自动停用（点击重试）"
+                      : L"⚠ 深度透明（实验性 · 可能重启资源管理器）",
+         accentOk, deepOn, false, false},
+        {kGlobalCmdTaskbarOpacityBase + 0, L"　完全透明", deepOn, m_config.taskbarTransparency >= 100, false,
          false},
-        {kGlobalCmdTaskbarOpacityBase + 1, L"透明度：较透明 60%", true, m_config.taskbarTransparency == 60, false,
+        {kGlobalCmdTaskbarOpacityBase + 1, L"　较透明 60%", deepOn, m_config.taskbarTransparency == 60, false,
          false},
-        {kGlobalCmdTaskbarOpacityBase + 2, L"透明度：轻微 25%", true, m_config.taskbarTransparency == 25, false,
+        {kGlobalCmdTaskbarOpacityBase + 2, L"　轻微 25%", deepOn, m_config.taskbarTransparency == 25, false,
          false},
-        {kGlobalCmdTaskbarOpacityBase + 3, L"透明度：不透明", true, m_config.taskbarTransparency == 0, false, false},
-        {kGlobalCmdTaskbarAcrylic, L"亚克力磨砂（Win10 1803+）", true, m_config.taskbarAcrylic, false, false},
+        {kGlobalCmdTaskbarOpacityBase + 3, L"　不透明", deepOn, m_config.taskbarTransparency == 0, false, false},
+        {kGlobalCmdTaskbarAcrylic, L"　亚克力磨砂（仅 Win11）", deepOn, m_config.taskbarAcrylic, false, false},
+        ContextMenuItem::Separator(),
+        {kGlobalCmdTaskbarRestoreAll, L"恢复任务栏默认外观", true, false, false, false},
     };
 
     const bool desktopHidden = DesktopIcons::IsHidden();
@@ -1933,18 +1880,46 @@ void DockWindow::ShowGlobalContextMenu(int anchorScreenX, int anchorScreenY) {
             }
         } else if (id == kGlobalCmdTaskbarTransparent) {
             m_config.taskbarTransparent = !m_config.taskbarTransparent;
+            if (m_config.taskbarTransparent) {
+                // 两套实现互斥：开原生透明就关掉深度透明，避免叠加后状态互相覆盖。
+                m_config.taskbarAccentMode = false;
+            }
+            m_config.Save();
+            ApplyTaskbarAppearance();
+        } else if (id == kGlobalCmdTaskbarAccentMode) {
+            if (!m_taskbarAppearance.AccentSupported()) return;
+            // 勾选状态 = 开了 且 未熔断；熔断后点击视为「重试」。
+            const bool turnOn = !(m_config.taskbarAccentMode && !m_taskbarAppearance.CircuitBroken());
+            if (turnOn) {
+                m_taskbarAppearance.ResetCircuit();
+                m_config.taskbarTransparent = true;
+                m_config.taskbarAccentMode = true;
+                LOG(L"TaskbarAppearance: 用户开启实验性深度透明；"
+                    L"explorer 60 秒内连续重启 2 次将自动停用并写回配置");
+            } else {
+                m_config.taskbarAccentMode = false;
+            }
             m_config.Save();
             ApplyTaskbarAppearance();
         } else if (id >= kGlobalCmdTaskbarOpacityBase && id < kGlobalCmdTaskbarOpacityBase + 4) {
             static const int kOpacity[4] = {100, 60, 25, 0};
             m_config.taskbarTransparency = kOpacity[id - kGlobalCmdTaskbarOpacityBase];
-            m_config.taskbarTransparent = true;  // 选透明度即隐含开启
+            m_config.taskbarTransparent = true;
+            m_config.taskbarAccentMode = true;  // 档位只在深度透明下才有意义
+            m_taskbarAppearance.ResetCircuit();
             m_config.Save();
             ApplyTaskbarAppearance();
         } else if (id == kGlobalCmdTaskbarAcrylic) {
             m_config.taskbarAcrylic = !m_config.taskbarAcrylic;
             m_config.Save();
             ApplyTaskbarAppearance();
+        } else if (id == kGlobalCmdTaskbarRestoreAll) {
+            m_config.taskbarTransparent = false;
+            m_config.taskbarAccentMode = false;
+            m_config.taskbarAcrylic = false;
+            m_config.Save();
+            m_taskbarAppearance.HardRestore();
+            LOG(L"DockWindow: 已恢复任务栏默认外观（accent 已清理，系统透明效果恢复默认）");
         } else if (id == kGlobalCmdToggleLaunchpadIcon) {
             m_config.showLaunchpad = !m_config.showLaunchpad;
             auto& ord = m_config.slotOrder;
@@ -2444,6 +2419,20 @@ void DockWindow::CreateTrayIcon() {
     if (!m_trayIcon.hIcon) m_trayIcon.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
     wcscpy_s(m_trayIcon.szTip, L"MacDock Lite - 右键打开 Dock 菜单");
     m_trayAdded = Shell_NotifyIconW(NIM_ADD, &m_trayIcon) != FALSE;
+}
+
+void DockWindow::ShowTrayBalloon(const wchar_t* title, const wchar_t* text) {
+    if (!m_trayAdded || !title || !text) return;
+    m_trayIcon.uFlags = NIF_INFO;
+    m_trayIcon.dwInfoFlags = NIIF_WARNING;
+    wcsncpy_s(m_trayIcon.szInfoTitle, ARRAYSIZE(m_trayIcon.szInfoTitle), title, _TRUNCATE);
+    wcsncpy_s(m_trayIcon.szInfo, ARRAYSIZE(m_trayIcon.szInfo), text, _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &m_trayIcon);
+    // 复原，避免影响后续 NIM_MODIFY 的语义。
+    m_trayIcon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    m_trayIcon.dwInfoFlags = NIIF_NONE;
+    m_trayIcon.szInfoTitle[0] = L'\0';
+    m_trayIcon.szInfo[0] = L'\0';
 }
 
 void DockWindow::RemoveTrayIcon() {

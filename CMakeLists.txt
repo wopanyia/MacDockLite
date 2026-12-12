@@ -43,4 +43,6 @@ target_link_options(MacDockLite PRIVATE
 target_link_libraries(MacDockLite PRIVATE
     d3d11 dxgi dxguid d2d1 dwrite dwmapi shcore shlwapi shell32
     ole32 oleaut32 uuid user32 gdi32 advapi32 windowscodecs propsys
-    comdlg32 CoreMessaging windowsapp wbemuuid oleacc)
+    comdlg32 CoreMessaging windowsapp wbemuuid oleacc
+    # 控制中心：WLAN 网络列表与连接、DDC/CI 外接屏亮度、网卡状态、UIA 找托盘溢出按钮
+    wlanapi dxva2 iphlpapi uiautomationcore)

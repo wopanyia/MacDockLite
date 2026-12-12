@@ -7,6 +7,9 @@
 #endif
 
 // ---- Win32 ----
+// winsock2.h 必须先于 windows.h：否则 windows.h 会拉入老的 winsock.h，
+// 而 GetAdaptersAddresses / WlanOpenHandle 这条链路需要 winsock2。
+#include <winsock2.h>
 #include <windows.h>
 #include <windowsx.h>
 #include <unknwn.h>
@@ -57,17 +60,21 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>

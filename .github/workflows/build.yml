@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      release:
+        description: '发布 Release？填 yes 才发布（默认只编译）'
+        required: false
+        default: 'no'
 
 permissions:
   contents: write
@@ -73,7 +78,8 @@ jobs:
         run: Get-ChildItem dist
 
       - name: Publish release
-        if: github.ref == 'refs/heads/main'
+        # 只有手动触发并明确填了 yes 才发布；push 只编译 + 上传 artifact。
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.release == 'yes'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}

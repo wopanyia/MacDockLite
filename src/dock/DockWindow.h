@@ -146,8 +146,6 @@ private:
     void ShowLaunchpad();
     void ToggleLaunchpad();
     void ShowControlCenter();
-    ControlCenterState BuildControlCenterState() const;
-    void HandleControlCenterAction(int action, float value);
 
     // ---- 桌面图标双击切换 ----
     void HandleDesktopDoubleClick(int screenX, int screenY);
@@ -168,6 +166,7 @@ private:
 
     void CreateTrayIcon();
     void RemoveTrayIcon();
+    void ShowTrayBalloon(const wchar_t* title, const wchar_t* text);
 
     HINSTANCE m_hInst = nullptr;
     DockConfig m_config;

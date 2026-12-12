@@ -1,5 +1,6 @@
 #include "pch.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cwchar>
 
@@ -10,7 +11,6 @@
 #include "render/GraphicsDevice.h"
 #include "render/LiquidGlass.h"
 #include "ui/ControlCenterWindow.h"
-#include "ui/MacIcons.h"
 
 #ifndef DWMWA_USE_HOSTBACKDROPBRUSH
 #define DWMWA_USE_HOSTBACKDROPBRUSH 17
@@ -19,59 +19,84 @@
 namespace {
 
 constexpr wchar_t kCcClass[] = L"MacDockControlCenter";
+constexpr wchar_t kPwdClass[] = L"MacDockWifiPassword";
 
-// ---- 面板布局常量（单位：DIP，相对面板左上角） ----
-constexpr float kPanelW = 320.0f;
-constexpr float kPanelH = 428.0f;
-constexpr float kPad = 14.0f;
-constexpr float kInnerW = kPanelW - kPad * 2.0f;   // 292
+constexpr UINT kCcRefreshMessage = WM_APP + 41;
+
+// ---- 面板布局（DIP，相对面板左上角）----
+constexpr float kPanelW = 372.0f;
+constexpr float kPanelH = 432.0f;
+constexpr float kPad = 16.0f;
+constexpr float kInnerW = kPanelW - kPad * 2.0f;  // 340
+
+constexpr float kTileW = 165.0f;
 constexpr float kTileH = 72.0f;
-constexpr float kTileGap = 10.0f;
-constexpr float kTileW = (kInnerW - kTileGap) * 0.5f;  // 141
-constexpr float kSliderH = 58.0f;
-constexpr float kMiniH = 54.0f;
-constexpr float kMiniGap = 8.0f;
-constexpr float kMiniW = (kInnerW - kMiniGap * 2.0f) / 3.0f;
-constexpr float kSettingsH = 34.0f;
+constexpr float kTileRightX = 191.0f;
+constexpr float kTileRow1Y = 60.0f;
+constexpr float kTileRow2Y = 142.0f;
 
-constexpr float kTileRow1Y = kPad;                        // 14
-constexpr float kTileRow2Y = kTileRow1Y + kTileH + kTileGap;  // 96
-constexpr float kSlider1Y = kTileRow2Y + kTileH + kTileGap;   // 178
-constexpr float kSlider2Y = kSlider1Y + kSliderH + kTileGap;  // 246
-constexpr float kMiniY = kSlider2Y + kSliderH + 12.0f;        // 316
-constexpr float kSettingsY = kMiniY + kMiniH + kTileGap;      // 380
+constexpr float kSlider1Y = 226.0f;
+constexpr float kSlider2Y = 278.0f;
+constexpr float kSliderH = 40.0f;
+constexpr float kSliderTrackX = 64.0f;    // 轨道左端
+constexpr float kSliderTrackW = 225.0f;   // 轨道长度
+constexpr float kSliderValueX = 296.0f;   // 百分比文字左端
 
-const D2D1_COLOR_F kAccentBlue = D2D1::ColorF(0.04f, 0.52f, 1.00f, 1.0f);
-const D2D1_COLOR_F kAccentGray = D2D1::ColorF(0.36f, 0.40f, 0.48f, 1.0f);
-const D2D1_COLOR_F kAccentCyan = D2D1::ColorF(0.10f, 0.72f, 0.92f, 1.0f);
-const D2D1_COLOR_F kAccentGreen = D2D1::ColorF(0.18f, 0.74f, 0.38f, 1.0f);
-const D2D1_COLOR_F kAccentPurple = D2D1::ColorF(0.52f, 0.34f, 0.96f, 1.0f);
+constexpr float kPickerY = 330.0f;
+constexpr float kPickerH = 34.0f;
+constexpr float kPickerW = 165.0f;
+
+constexpr float kTrayY = 376.0f;
+constexpr float kTrayH = 40.0f;
+
+// 图标 id：详情页磁贴里那个「›」箭头
+constexpr int kGlyphRight = 9001;
+
+// ---- 详情页 ----
+constexpr float kHeaderY = 16.0f;
+constexpr float kListTop = 54.0f;
+constexpr float kListRowH = 48.0f;
+constexpr float kListRowVisual = 44.0f;
+constexpr float kFooterY = 382.0f;
+constexpr float kFooterH = 34.0f;
+constexpr int kVisibleRows = 6;
+
+D2D1_COLOR_F AccentFill(bool dark) {
+    return dark ? D2D1::ColorF(0.04f, 0.52f, 1.00f, 0.92f) : D2D1::ColorF(0.00f, 0.45f, 1.00f, 0.94f);
+}
+
+D2D1_COLOR_F SurfaceFill(bool dark, float alpha) {
+    return dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, alpha) : D2D1::ColorF(0.0f, 0.0f, 0.0f, alpha * 0.62f);
+}
 
 struct RectDip {
     float l, t, r, b;
     float Width() const { return r - l; }
     float Height() const { return b - t; }
-    float Cx() const { return (l + r) * 0.5f; }
-    float Cy() const { return (t + b) * 0.5f; }
 };
 
-void DrawTextLine(GraphicsDevice* gfx, ID2D1DeviceContext* ctx, IDWriteTextFormat* fmt,
-                  const std::wstring& text, float leftPx, float topPx, float maxWidthPx, float heightPx,
-                  ID2D1Brush* brush) {
-    if (!gfx || !fmt || text.empty()) return;
-    winrt::com_ptr<IDWriteTextLayout> layout;
-    if (FAILED(gfx->DWriteFactory()->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), fmt,
-                                                      maxWidthPx, heightPx, layout.put())) ||
-        !layout) {
-        return;
-    }
-    ctx->DrawTextLayout(D2D1::Point2F(leftPx, topPx), layout.get(), brush,
-                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+void DrawText(ID2D1DeviceContext* ctx, IDWriteTextFormat* fmt, const std::wstring& text, float left,
+              float top, float width, float height, ID2D1Brush* brush) {
+    if (!ctx || !fmt || text.empty() || width <= 0.0f) return;
+    ctx->DrawText(text.c_str(), static_cast<UINT32>(text.size()), fmt,
+                  D2D1::RectF(left, top, left + width, top + height), brush,
+                  D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL);
+}
+
+// 画一段圆角矩形的填充。
+void FillRound(ID2D1DeviceContext* ctx, const RectDip& rc, float radius, ID2D1Brush* brush) {
+    if (rc.Width() <= 0.0f || rc.Height() <= 0.0f) return;
+    ctx->FillRoundedRectangle(
+        D2D1::RoundedRect(D2D1::RectF(rc.l, rc.t, rc.r, rc.b), radius, radius), brush);
 }
 
 }  // namespace
 
+// ============================ 生命周期 ============================
+
 ControlCenterWindow::~ControlCenterWindow() {
+    StopWorker();
+    if (m_pwdHwnd) DestroyWindow(m_pwdHwnd);
     if (m_hwnd) DestroyWindow(m_hwnd);
 }
 
@@ -94,10 +119,12 @@ void ControlCenterWindow::Initialize(HINSTANCE hInst, CompositionHost& host, Gra
     if (!m_hwnd) winrt::throw_last_error();
 
     const BOOL enableBackdrop = TRUE;
-    DwmSetWindowAttribute(m_hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &enableBackdrop, sizeof(enableBackdrop));
+    DwmSetWindowAttribute(m_hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &enableBackdrop,
+                          sizeof(enableBackdrop));
 
     const auto& c = host.GetCompositor();
-    const auto desktopInterop = c.as<ABI::Windows::UI::Composition::Desktop::ICompositorDesktopInterop>();
+    const auto desktopInterop =
+        c.as<ABI::Windows::UI::Composition::Desktop::ICompositorDesktopInterop>();
     winrt::check_hresult(desktopInterop->CreateDesktopWindowTarget(
         m_hwnd, TRUE,
         reinterpret_cast<ABI::Windows::UI::Composition::Desktop::IDesktopWindowTarget**>(
@@ -134,113 +161,168 @@ void ControlCenterWindow::Initialize(HINSTANCE hInst, CompositionHost& host, Gra
     m_root.Children().InsertAtTop(m_shadow);
     m_root.Children().InsertAtTop(m_plate);
     m_root.Children().InsertAtTop(m_content);
+
+    StartWorker();
 }
 
-void ControlCenterWindow::Layout() {
-    m_hits.clear();
+void ControlCenterWindow::Shutdown() { StopWorker(); }
 
-    auto pushTile = [this](const RectDip& rc, int action, bool enabled) {
-        HitRect h;
-        h.left = rc.l;
-        h.top = rc.t;
-        h.right = rc.r;
-        h.bottom = rc.b;
-        h.kind = HitKind::Tile;
-        h.action = action;
-        h.enabled = enabled;
-        m_hits.push_back(h);
-    };
-    auto pushSlider = [this](const RectDip& rc, int action, bool enabled) {
-        HitRect h;
-        h.left = rc.l;
-        h.top = rc.t;
-        h.right = rc.r;
-        h.bottom = rc.b;
-        h.kind = HitKind::Slider;
-        h.action = action;
-        h.enabled = enabled;
-        m_hits.push_back(h);
-    };
+// ============================ 后台线程 ============================
 
-    // 2×2 连接磁贴：WiFi / 蓝牙 / 深色模式 / 夜览
-    pushTile({kPad, kTileRow1Y, kPad + kTileW, kTileRow1Y + kTileH}, kCcToggleWifi,
-             m_state.wifiAvailable);
-    pushTile({kPad + kTileW + kTileGap, kTileRow1Y, kPad + kInnerW, kTileRow1Y + kTileH},
-             kCcToggleBluetooth, m_state.bluetoothAvailable);
-    pushTile({kPad, kTileRow2Y, kPad + kTileW, kTileRow2Y + kTileH}, kCcToggleDarkMode, true);
-    pushTile({kPad + kTileW + kTileGap, kTileRow2Y, kPad + kInnerW, kTileRow2Y + kTileH},
-             kCcOpenNightLight, true);
+void ControlCenterWindow::StartWorker() {
+    if (m_workerRunning) return;
+    m_stop = false;
+    m_workerRunning = true;
+    m_thread = std::thread([this] { WorkerLoop(); });
+}
 
-    pushSlider({kPad, kSlider1Y, kPad + kInnerW, kSlider1Y + kSliderH}, kCcSetBrightness,
-               m_state.brightnessAvailable);
-    pushSlider({kPad, kSlider2Y, kPad + kInnerW, kSlider2Y + kSliderH}, kCcSetVolume,
-               m_state.volumeAvailable);
-
-    for (int i = 0; i < 3; ++i) {
-        const float left = kPad + static_cast<float>(i) * (kMiniW + kMiniGap);
-        int action = kCcToggleTaskbarTransparent;
-        if (i == 1) action = kCcToggleDesktopIcons;
-        if (i == 2) action = kCcToggleAutoHideDock;
-        pushTile({left, kMiniY, left + kMiniW, kMiniY + kMiniH}, action, true);
+void ControlCenterWindow::StopWorker() {
+    if (!m_workerRunning) return;
+    {
+        std::lock_guard<std::mutex> lock(m_jobMtx);
+        m_stop = true;
+        m_jobs.clear();
     }
-
-    pushTile({kPad, kSettingsY, kPad + kInnerW, kSettingsY + kSettingsH}, kCcOpenSystemSettings, true);
+    m_jobCv.notify_all();
+    if (m_thread.joinable()) m_thread.join();
+    m_workerRunning = false;
 }
 
-void ControlCenterWindow::RebuildBackdropBrush() {
-    if (!m_host || !m_backdrop) return;
-    const bool glass = m_backdropSupported && m_theme.transparency && m_hostBackdrop;
-    m_backdrop.IsVisible(glass);
-    if (glass) {
-        try {
-            m_backdrop.Brush(
-                RenderFx::CreateFrostedBackdropBrush(m_host->GetCompositor(), m_hostBackdrop, 30.0f * m_dpiScale,
-                                                     1.96f));
-        } catch (const winrt::hresult_error&) {
-            m_backdrop.IsVisible(false);
+void ControlCenterWindow::WorkerLoop() {
+    // 后台线程自己初始化 COM（多线程套间）：WASAPI / WMI / WLAN / WinRT 都要用。
+    const HRESULT apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+    for (;;) {
+        std::function<void()> job;
+        {
+            std::unique_lock<std::mutex> lock(m_jobMtx);
+            m_jobCv.wait(lock, [this] { return m_stop.load() || !m_jobs.empty(); });
+            if (m_stop.load()) break;
+            job = std::move(m_jobs.front());
+            m_jobs.pop_front();
         }
+        if (job) {
+            try {
+                job();
+            } catch (const winrt::hresult_error& e) {
+                LOG(L"ControlCenter[worker]: WinRT 异常 hr=0x%08X",
+                    static_cast<unsigned>(e.code().value));
+            } catch (...) {
+                LOG(L"ControlCenter[worker]: 未知异常");
+            }
+        }
+        if (m_hwnd && IsWindow(m_hwnd)) PostMessageW(m_hwnd, kCcRefreshMessage, 0, 0);
     }
 
-    const RgbaColor tint = m_theme.dark ? (glass ? RgbaColor{18, 21, 30, 132} : RgbaColor{30, 32, 40, 244})
-                                        : (glass ? RgbaColor{244, 248, 255, 150} : RgbaColor{245, 247, 251, 247});
-    m_tintBrush.Color(tint.ToWinRT());
+    if (SUCCEEDED(apartment)) CoUninitialize();
 }
 
-void ControlCenterWindow::Show(int anchorScreenX, int anchorScreenY, const Theme& theme, float dpiScale,
-                               const ControlCenterState& state, ActionCallback onAction) {
+void ControlCenterWindow::PostJob(std::function<void()> job) {
+    if (!m_workerRunning) return;
+    {
+        std::lock_guard<std::mutex> lock(m_jobMtx);
+        if (m_stop.load()) return;
+        // 刷新类任务互相覆盖，避免排队越拖越久。
+        m_jobs.push_back(std::move(job));
+    }
+    m_jobCv.notify_one();
+}
+
+void ControlCenterWindow::RequestRefresh(bool refreshBrightness) {
+    PostJob([this, refreshBrightness] {
+        std::wstring display;
+        {
+            std::lock_guard<std::mutex> lock(m_dataMtx);
+            display = m_selectedDisplay;
+        }
+        auto state = SystemControls::Read(display, refreshBrightness);
+        std::lock_guard<std::mutex> lock(m_dataMtx);
+        // 记住本次实际选中的显示器，后续调亮度用同一个。
+        if (!state.display.empty()) m_selectedDisplay = state.display;
+        m_sys = std::move(state);
+        m_sysFresh = true;
+        m_loading = false;
+    });
+}
+
+void ControlCenterWindow::RequestNetworks(bool rescan) {
+    PostJob([this, rescan] {
+        if (rescan) {
+            // WlanScan 只是「请网卡扫一下」，结果要几秒后才回来。
+            NetworkControls::ScanNetworks();
+            std::this_thread::sleep_for(std::chrono::seconds(3));
+        }
+        auto networks = NetworkControls::Networks();
+        std::lock_guard<std::mutex> lock(m_dataMtx);
+        m_networks = std::move(networks);
+        m_networksFresh = true;
+        m_loading = false;
+        m_scanRequested = false;
+    });
+}
+
+void ControlCenterWindow::RequestDevices() {
+    PostJob([this] {
+        auto devices = NetworkControls::BluetoothDevices();
+        std::lock_guard<std::mutex> lock(m_dataMtx);
+        m_devices = std::move(devices);
+        m_devicesFresh = true;
+        m_loading = false;
+    });
+}
+
+// ============================ 显示 / 隐藏 ============================
+
+void ControlCenterWindow::Show(int anchorScreenX, int anchorScreenY, const Theme& theme,
+                               float dpiScale) {
     if (!m_hwnd || !m_gfx) return;
 
     m_theme = theme;
     m_dpiScale = std::max(1.0f, dpiScale);
-    m_state = state;
-    m_onAction = std::move(onAction);
     m_anchorX = anchorScreenX;
     m_anchorY = anchorScreenY;
     m_hoverIndex = -1;
     m_pressedIndex = -1;
     m_draggingSlider = -1;
+    m_page = 0;
+    m_scroll = 0;
 
     // 文字排版格式（每次 Show 按当前 DPI 重建）
     m_titleFormat = nullptr;
-    m_subFormat = nullptr;
-    m_gfx->DWriteFactory()->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                                             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                                             11.5f * m_dpiScale, L"", m_titleFormat.put());
-    m_gfx->DWriteFactory()->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-                                             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                                             9.0f * m_dpiScale, L"", m_subFormat.put());
-    for (auto* fmt : {m_titleFormat.get(), m_subFormat.get()}) {
+    m_bodyFormat = nullptr;
+    m_smallFormat = nullptr;
+    m_glyphFormat = nullptr;
+    auto factory = m_gfx->DWriteFactory();
+    factory->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                              DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                              13.5f * m_dpiScale, L"", m_titleFormat.put());
+    factory->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                              DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                              11.5f * m_dpiScale, L"", m_bodyFormat.put());
+    factory->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                              DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                              10.0f * m_dpiScale, L"", m_smallFormat.put());
+    factory->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                              DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                              11.5f * m_dpiScale, L"", m_glyphFormat.put());
+    for (auto* fmt : {m_titleFormat.get(), m_bodyFormat.get(), m_smallFormat.get()}) {
         if (!fmt) continue;
         fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         winrt::com_ptr<IDWriteInlineObject> ellipsis;
-        if (SUCCEEDED(m_gfx->DWriteFactory()->CreateEllipsisTrimmingSign(fmt, ellipsis.put()))) {
+        if (SUCCEEDED(factory->CreateEllipsisTrimmingSign(fmt, ellipsis.put()))) {
             DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
             fmt->SetTrimming(&trim, ellipsis.get());
         }
     }
+    if (m_glyphFormat) {
+        m_glyphFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+        m_glyphFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        m_glyphFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    }
 
+    { std::lock_guard<std::mutex> lock(m_dataMtx); m_loading = true; }
     Layout();
 
     const float padPx = std::round(m_shadowPadDip * m_dpiScale);
@@ -279,6 +361,8 @@ void ControlCenterWindow::Show(int anchorScreenX, int anchorScreenY, const Theme
     SetWindowPos(m_hwnd, HWND_TOPMOST, left, top, winW, winH, SWP_SHOWWINDOW);
     SetForegroundWindow(m_hwnd);
     m_visible = true;
+
+    RequestRefresh(true);
 }
 
 void ControlCenterWindow::Hide() {
@@ -287,15 +371,151 @@ void ControlCenterWindow::Hide() {
     m_hoverIndex = -1;
     m_pressedIndex = -1;
     m_draggingSlider = -1;
+    if (m_pwdHwnd) {
+        DestroyWindow(m_pwdHwnd);
+        m_pwdHwnd = nullptr;
+        m_pwdEdit = nullptr;
+    }
     if (GetCapture() == m_hwnd) ReleaseCapture();
     ShowWindow(m_hwnd, SW_HIDE);
 }
 
-void ControlCenterWindow::UpdateState(const ControlCenterState& state) {
-    m_state = state;
-    if (!m_visible) return;
+// ============================ 布局 ============================
+
+void ControlCenterWindow::Layout() {
+    m_hits.clear();
+
+    auto push = [this](const RectDip& rc, HitKind kind, int action, bool enabled, int index = -1) {
+        HitRect h;
+        h.left = rc.l;
+        h.top = rc.t;
+        h.right = rc.r;
+        h.bottom = rc.b;
+        h.kind = kind;
+        h.action = action;
+        h.enabled = enabled;
+        h.index = index;
+        m_hits.push_back(h);
+    };
+
+    SystemControls::State sys;
+    std::vector<NetworkControls::Network> networks;
+    std::vector<NetworkControls::Device> devices;
+    {
+        std::lock_guard<std::mutex> lock(m_dataMtx);
+        sys = m_sys;
+        networks = m_networks;
+        devices = m_devices;
+    }
+
+    if (m_page == 0) {
+        const float tileTop1 = kTileRow1Y;
+        const float tileTop2 = kTileRow2Y;
+        push({kPad, tileTop1, kPad + kTileW, tileTop1 + kTileH}, HitKind::Tile, kCcToggleWifi,
+             sys.wifi.available);
+        push({kTileRightX, tileTop1, kTileRightX + kTileW, tileTop1 + kTileH}, HitKind::Tile,
+             kCcToggleBluetooth, sys.bluetooth.available);
+        push({kPad, tileTop2, kPad + kTileW, tileTop2 + kTileH}, HitKind::Tile, kCcToggleHotspot,
+             sys.hotspotAvailable);
+        push({kTileRightX, tileTop2, kTileRightX + kTileW, tileTop2 + kTileH}, HitKind::Tile,
+             kCcToggleAirplane, sys.airplaneAvailable);
+
+        // 磁贴右侧的「›」进入详情页（Wi-Fi / 蓝牙）
+        push({kPad + kTileW - 38.0f, tileTop1, kPad + kTileW, tileTop1 + kTileH}, HitKind::Button,
+             kCcOpenWifiPage, sys.wifi.available);
+        push({kTileRightX + kTileW - 38.0f, tileTop1, kTileRightX + kTileW, tileTop1 + kTileH},
+             HitKind::Button, kCcOpenBluetoothPage, sys.bluetooth.available);
+
+        push({kPad, kSlider1Y, kPad + kInnerW, kSlider1Y + kSliderH}, HitKind::Slider, kCcSetVolume,
+             sys.audioAvailable);
+        push({kPad, kSlider2Y, kPad + kInnerW, kSlider2Y + kSliderH}, HitKind::Slider,
+             kCcSetBrightness, sys.brightnessAvailable);
+        // 音量条左侧的静音按钮
+        push({kPad + 4.0f, kSlider1Y + 4.0f, kPad + 36.0f, kSlider1Y + 36.0f}, HitKind::Button,
+             kCcToggleMute, sys.audioAvailable);
+
+        push({kPad, kPickerY, kPad + kPickerW, kPickerY + kPickerH}, HitKind::Button, kCcCycleOutput,
+             !sys.outputs.empty());
+        push({kTileRightX, kPickerY, kTileRightX + kPickerW, kPickerY + kPickerH}, HitKind::Button,
+             kCcCycleDisplay, !sys.displays.empty());
+
+        push({kPad, kTrayY, kPad + kInnerW, kTrayY + kTrayH}, HitKind::Button, kCcOpenTray,
+             sys.trayAvailable);
+        push({kPanelW - kPad - 34.0f, kHeaderY, kPanelW - kPad, kHeaderY + 32.0f}, HitKind::Button,
+             kCcOpenSettings, true);
+        return;
+    }
+
+    // ---- 详情页 ----
+    push({kPad, kHeaderY, kPad + 32.0f, kHeaderY + 32.0f}, HitKind::Button, kCcBack, true);
+    const int toggleAction = m_page == 1 ? kCcToggleWifi : kCcToggleBluetooth;
+    const bool toggleEnabled = m_page == 1 ? sys.wifi.available : sys.bluetooth.available;
+    push({kPanelW - kPad - 54.0f, kHeaderY + 4.0f, kPanelW - kPad, kHeaderY + 30.0f}, HitKind::Button,
+         toggleAction, toggleEnabled);
+
+    if (m_page == 1) {
+        push({kPad, kFooterY, kPad + 248.0f, kFooterY + kFooterH}, HitKind::Button,
+             kCcWifiMoreSettings, true);
+        push({kPanelW - kPad - 86.0f, kFooterY, kPanelW - kPad, kFooterY + kFooterH},
+             HitKind::Button, kCcWifiScan, sys.wifi.available);
+    } else {
+        push({kPad, kFooterY, kPad + kInnerW, kFooterY + kFooterH}, HitKind::Button,
+             kCcBluetoothMoreSettings, true);
+    }
+
+    const int total = m_page == 1 ? static_cast<int>(networks.size())
+                                 : static_cast<int>(devices.size());
+    m_scroll = std::clamp(m_scroll, 0, std::max(0, total - kVisibleRows));
+    for (int i = 0; i < kVisibleRows && i + m_scroll < total; ++i) {
+        const float y = kListTop + static_cast<float>(i) * kListRowH;
+        push({kPad, y, kPad + kInnerW, y + kListRowVisual}, HitKind::ListRow,
+             m_page == 1 ? kCcWifiConnect : kCcBluetoothPair, true, i + m_scroll);
+        // 行右侧的操作按钮
+        push({kPanelW - kPad - 76.0f, y + 6.0f, kPanelW - kPad, y + 6.0f + 32.0f}, HitKind::Button,
+             m_page == 1 ? kCcWifiConnect : kCcBluetoothPair, true, i + m_scroll);
+    }
+}
+
+void ControlCenterWindow::ChangePage(int page) {
+    if (m_page == page) return;
+    m_page = page;
+    m_scroll = 0;
+    m_hoverIndex = -1;
+    {
+        std::lock_guard<std::mutex> lock(m_dataMtx);
+        m_loading = true;
+        m_networksFresh = false;
+        m_devicesFresh = false;
+    }
     Layout();
     RedrawContent();
+    if (page == 1) {
+        RequestNetworks(false);
+    } else if (page == 2) {
+        RequestDevices();
+    }
+}
+
+// ============================ 绘制 ============================
+
+void ControlCenterWindow::RebuildBackdropBrush() {
+    if (!m_host || !m_backdrop) return;
+    const bool glass = m_backdropSupported && m_theme.transparency && m_hostBackdrop;
+    m_backdrop.IsVisible(glass);
+    if (glass) {
+        try {
+            m_backdrop.Brush(RenderFx::CreateFrostedBackdropBrush(m_host->GetCompositor(),
+                                                                  m_hostBackdrop, 30.0f * m_dpiScale,
+                                                                  1.96f));
+        } catch (const winrt::hresult_error&) {
+            m_backdrop.IsVisible(false);
+        }
+    }
+
+    const RgbaColor tint =
+        m_theme.dark ? (glass ? RgbaColor{18, 21, 30, 132} : RgbaColor{30, 32, 40, 244})
+                     : (glass ? RgbaColor{244, 248, 255, 150} : RgbaColor{245, 247, 251, 247});
+    m_tintBrush.Color(tint.ToWinRT());
 }
 
 void ControlCenterWindow::RedrawShadow() {
@@ -324,7 +544,8 @@ void ControlCenterWindow::RedrawShadow() {
             winrt::com_ptr<ID2D1SolidColorBrush> black;
             resCtx->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1), black.put());
             resCtx->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(padPx, padPx, padPx + wPx, padPx + hPx), rPx, rPx), black.get());
+                D2D1::RoundedRect(D2D1::RectF(padPx, padPx, padPx + wPx, padPx + hPx), rPx, rPx),
+                black.get());
             resCtx->EndDraw();
             resCtx->SetTarget(nullptr);
             cmd->Close();
@@ -361,320 +582,822 @@ void ControlCenterWindow::RedrawContent() {
     const float s = m_dpiScale;
     const bool dark = m_theme.dark;
     const float rPx = std::round(20.0f * s);
-
-    // 拷贝一份用于绘制，避免回调里改动结构
-    const ControlCenterState st = m_state;
-    const int hoverIndex = m_hoverIndex;
-    const std::vector<HitRect> hits = m_hits;
+    const int page = m_page;
 
     m_host->Draw(m_contentSurface, wPx, hPx, [&](ID2D1DeviceContext* ctx) {
         ctx->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        LiquidGlass::DrawGlassShell(ctx, D2D1::RectF(0.0f, 0.0f, static_cast<float>(wPx),
-                                                     static_cast<float>(hPx)),
-                                    rPx, dark, s);
-
-        winrt::com_ptr<ID2D1SolidColorBrush> textBrush, dimBrush, whiteBrush, disabledBrush;
-        ctx->CreateSolidColorBrush(m_theme.tooltipText.ToD2D(), textBrush.put());
-        D2D1_COLOR_F dimCol = m_theme.tooltipText.ToD2D();
-        dimCol.a *= 0.62f;
-        ctx->CreateSolidColorBrush(dimCol, dimBrush.put());
-        ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), whiteBrush.put());
-        D2D1_COLOR_F disCol = m_theme.tooltipText.ToD2D();
-        disCol.a *= 0.32f;
-        ctx->CreateSolidColorBrush(disCol, disabledBrush.put());
-
-        auto findHit = [&](int idx, HitRect& out) {
-            if (idx < 0 || static_cast<size_t>(idx) >= hits.size()) return false;
-            out = hits[idx];
-            return true;
-        };
-        (void)findHit;
-
-        // ---------- 2×2 连接磁贴 ----------
-        struct TileSpec {
-            int action;
-            const wchar_t* title;
-            const wchar_t* subtitle;
-            D2D1_COLOR_F accent;
-            float iconSize;
-        };
-        const TileSpec tileSpecs[4] = {
-            {kCcToggleWifi, L"Wi-Fi", st.wifiAvailable ? (st.wifiOn ? L"已连接" : L"已关闭") : L"不可用",
-             kAccentBlue, 17.0f},
-            {kCcToggleBluetooth, L"蓝牙", st.bluetoothAvailable ? (st.bluetoothOn ? L"已开启" : L"已关闭") : L"不可用",
-             kAccentBlue, 16.0f},
-            {kCcToggleDarkMode, L"深色模式", st.darkMode ? L"已开启" : L"已关闭", kAccentGray, 16.0f},
-            {kCcOpenNightLight, L"夜览", L"打开设置", D2D1::ColorF(0.96f, 0.56f, 0.16f, 1.0f), 16.0f},
-        };
-
-        for (size_t i = 0; i < hits.size(); ++i) {
-            const auto& hit = hits[i];
-            if (hit.kind != HitKind::Tile) continue;
-            // 只处理前 4 个大磁贴（mini 行在下面单独画）
-            if (hit.action != kCcToggleWifi && hit.action != kCcToggleBluetooth &&
-                hit.action != kCcToggleDarkMode && hit.action != kCcOpenNightLight) {
-                continue;
-            }
-            const TileSpec* spec = nullptr;
-            for (const auto& candidate : tileSpecs) {
-                if (candidate.action == hit.action) spec = &candidate;
-            }
-            if (!spec) continue;
-
-            bool on = false;
-            if (hit.action == kCcToggleWifi) on = st.wifiOn;
-            else if (hit.action == kCcToggleBluetooth) on = st.bluetoothOn;
-            else if (hit.action == kCcToggleDarkMode) on = st.darkMode;
-
-            const bool hovered = (static_cast<int>(i) == hoverIndex);
-            const bool disabled = !hit.enabled;
-            const RectDip rc{hit.left, hit.top, hit.right, hit.bottom};
-
-            LiquidGlass::DrawGlassPill(
-                ctx, D2D1::RectF(rc.l * s, rc.t * s, rc.r * s, rc.b * s), 16.0f * s,
-                hovered && !disabled, on, spec->accent, dark, s);
-
-            const float iconCx = (rc.l + 26.0f) * s;
-            const float iconCy = rc.Cy() * s;
-            const float orbR = 17.0f * s;
-            LiquidGlass::DrawGlassOrb(ctx, iconCx, iconCy, orbR, hovered && !disabled, on, spec->accent, dark, s);
-
-            ID2D1Brush* iconBrush = on ? whiteBrush.get() : (disabled ? disabledBrush.get() : textBrush.get());
-            ID2D1Brush* iconDim = on ? dimBrush.get() : disabledBrush.get();
-            switch (hit.action) {
-                case kCcToggleWifi:
-                    MacIcons::DrawWifi(ctx, iconCx, iconCy, spec->iconSize * s, iconBrush, iconDim, 3,
-                                       disabled);
-                    break;
-                case kCcToggleBluetooth:
-                    MacIcons::DrawBluetooth(ctx, iconCx, iconCy, spec->iconSize * s, iconBrush, disabled);
-                    break;
-                case kCcToggleDarkMode:
-                    MacIcons::DrawDarkMode(ctx, iconCx, iconCy, spec->iconSize * s, iconBrush);
-                    break;
-                case kCcOpenNightLight:
-                    MacIcons::DrawNightShift(ctx, iconCx, iconCy, spec->iconSize * s, iconBrush);
-                    break;
-                default:
-                    break;
-            }
-
-            ID2D1Brush* titleBrush = disabled ? disabledBrush.get() : (on ? whiteBrush.get() : textBrush.get());
-            ID2D1Brush* subBrush = on ? dimBrush.get() : (disabled ? disabledBrush.get() : dimBrush.get());
-            DrawTextLine(m_gfx, ctx, m_titleFormat.get(), spec->title, (rc.l + 50.0f) * s,
-                         (rc.t + 20.0f) * s, (rc.Width() - 54.0f) * s, 16.0f * s, titleBrush);
-            DrawTextLine(m_gfx, ctx, m_subFormat.get(), spec->subtitle, (rc.l + 50.0f) * s,
-                         (rc.t + 38.0f) * s, (rc.Width() - 54.0f) * s, 14.0f * s, subBrush);
-        }
-
-        // ---------- 亮度 / 音量滑杆 ----------
-        struct SliderSpec {
-            int action;
-            const wchar_t* title;
-            float value;
-            const wchar_t* valueText;
-        };
-        wchar_t brightnessText[16] = {0};
-        wchar_t volumeText[16] = {0};
-        if (st.brightnessAvailable && st.brightness >= 0) {
-            swprintf_s(brightnessText, L"%d%%", st.brightness);
+        LiquidGlass::DrawGlassShell(
+            ctx, D2D1::RectF(0.0f, 0.0f, static_cast<float>(wPx), static_cast<float>(hPx)), rPx,
+            dark, s);
+        if (page == 0) {
+            RedrawHome(ctx, s);
         } else {
-            wcscpy_s(brightnessText, L"--");
-        }
-        swprintf_s(volumeText, L"%d%%", static_cast<int>(std::lround(st.volume * 100.0f)));
-
-        const SliderSpec sliderSpecs[2] = {
-            {kCcSetBrightness, L"亮度", st.brightnessAvailable ? std::clamp(st.brightness, 0, 100) / 100.0f : 0.0f,
-             brightnessText},
-            {kCcSetVolume, L"音量", st.muted ? 0.0f : std::clamp(st.volume, 0.0f, 1.0f), volumeText},
-        };
-
-        for (size_t i = 0; i < hits.size(); ++i) {
-            const auto& hit = hits[i];
-            if (hit.kind != HitKind::Slider) continue;
-            const SliderSpec* spec = nullptr;
-            for (const auto& candidate : sliderSpecs) {
-                if (candidate.action == hit.action) spec = &candidate;
-            }
-            if (!spec) continue;
-
-            const bool hovered = (static_cast<int>(i) == hoverIndex) || (m_draggingSlider == static_cast<int>(i));
-            const bool disabled = !hit.enabled;
-            const RectDip rc{hit.left, hit.top, hit.right, hit.bottom};
-
-            LiquidGlass::DrawGlassCard(ctx, D2D1::RectF(rc.l * s, rc.t * s, rc.r * s, rc.b * s), 14.0f * s,
-                                       hovered && !disabled, dark, s);
-
-            const float iconCx = (rc.l + 26.0f) * s;
-            const float iconCy = rc.Cy() * s;
-            ID2D1Brush* iconBrush = disabled ? disabledBrush.get() : textBrush.get();
-            if (hit.action == kCcSetBrightness) {
-                MacIcons::DrawSun(ctx, iconCx, iconCy, 15.0f * s, iconBrush);
-            } else {
-                MacIcons::DrawSpeaker(ctx, iconCx, iconCy, 17.0f * s, iconBrush,
-                                      disabled ? disabledBrush.get() : dimBrush.get(), spec->value, st.muted);
-            }
-
-            // 标题与百分比
-            DrawTextLine(m_gfx, ctx, m_subFormat.get(), spec->title, (rc.l + 46.0f) * s, (rc.t + 6.0f) * s,
-                         (rc.Width() - 90.0f) * s, 14.0f * s, iconBrush);
-            if (m_subFormat) {
-                m_subFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-            }
-            DrawTextLine(m_gfx, ctx, m_subFormat.get(), spec->valueText, (rc.l + 46.0f) * s, (rc.t + 6.0f) * s,
-                         (rc.Width() - 56.0f) * s, 14.0f * s, dimBrush.get());
-            if (m_subFormat) {
-                m_subFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            }
-
-            // 滑轨
-            const float trackL = (rc.l + 46.0f) * s;
-            const float trackR = (rc.r - 16.0f) * s;
-            const float trackY = (rc.t + 38.0f) * s;
-            const float trackH = 5.0f * s;
-            const float trackR2 = trackH * 0.5f;
-            winrt::com_ptr<ID2D1SolidColorBrush> trackBg;
-            ctx->CreateSolidColorBrush(dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f)
-                                            : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.14f),
-                                       trackBg.put());
-            ctx->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(trackL, trackY, trackR, trackY + trackH), trackR2, trackR2),
-                trackBg.get());
-
-            const float t = disabled ? 0.0f : std::clamp(spec->value, 0.0f, 1.0f);
-            const float fillR = trackL + (trackR - trackL) * t;
-            if (fillR > trackL + 0.5f) {
-                winrt::com_ptr<ID2D1SolidColorBrush> fill;
-                ctx->CreateSolidColorBrush(D2D1::ColorF(hit.action == kCcSetBrightness ? 1.0f : 0.22f,
-                                                        hit.action == kCcSetBrightness ? 0.78f : 0.62f,
-                                                        hit.action == kCcSetBrightness ? 0.32f : 1.0f,
-                                                        disabled ? 0.30f : 0.92f),
-                                           fill.put());
-                ctx->FillRoundedRectangle(
-                    D2D1::RoundedRect(D2D1::RectF(trackL, trackY, fillR, trackY + trackH), trackR2, trackR2),
-                    fill.get());
-            }
-
-            // 把手
-            const float knobR = 7.0f * s;
-            const float knobCx = disabled ? trackL : fillR;
-            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(knobCx, trackY + trackR2), knobR, knobR),
-                             whiteBrush.get());
-        }
-
-        // ---------- 三个小开关 ----------
-        struct MiniSpec {
-            int action;
-            const wchar_t* title;
-            bool on;
-            D2D1_COLOR_F accent;
-        };
-        const MiniSpec miniSpecs[3] = {
-            {kCcToggleTaskbarTransparent, L"任务栏透明", st.taskbarTransparent, kAccentCyan},
-            {kCcToggleDesktopIcons, L"隐藏图标", st.desktopIconsHidden, kAccentGreen},
-            {kCcToggleAutoHideDock, L"隐藏 Dock", st.autoHideDock, kAccentPurple},
-        };
-
-        for (size_t i = 0; i < hits.size(); ++i) {
-            const auto& hit = hits[i];
-            if (hit.kind != HitKind::Tile) continue;
-            const MiniSpec* spec = nullptr;
-            for (const auto& candidate : miniSpecs) {
-                if (candidate.action == hit.action) spec = &candidate;
-            }
-            if (!spec) continue;
-
-            const bool hovered = (static_cast<int>(i) == hoverIndex);
-            const RectDip rc{hit.left, hit.top, hit.right, hit.bottom};
-
-            LiquidGlass::DrawGlassPill(ctx, D2D1::RectF(rc.l * s, rc.t * s, rc.r * s, rc.b * s), 14.0f * s,
-                                       hovered, spec->on, spec->accent, dark, s);
-
-            const float iconCx = rc.Cx() * s;
-            const float iconCy = (rc.t + 20.0f) * s;
-            ID2D1Brush* iconBrush = spec->on ? whiteBrush.get() : textBrush.get();
-            switch (hit.action) {
-                case kCcToggleTaskbarTransparent:
-                    MacIcons::DrawTaskbarGlyph(ctx, iconCx, iconCy, 16.0f * s, iconBrush);
-                    break;
-                case kCcToggleDesktopIcons:
-                    MacIcons::DrawDisplay(ctx, iconCx, iconCy, 16.0f * s, iconBrush);
-                    break;
-                case kCcToggleAutoHideDock:
-                    MacIcons::DrawStageManager(ctx, iconCx, iconCy, 16.0f * s, iconBrush);
-                    break;
-                default:
-                    break;
-            }
-
-            if (m_subFormat) m_subFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            DrawTextLine(m_gfx, ctx, m_subFormat.get(), spec->title, rc.l * s, (rc.t + 32.0f) * s,
-                         rc.Width() * s, 18.0f * s,
-                         spec->on ? whiteBrush.get() : textBrush.get());
-            if (m_subFormat) m_subFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-        }
-
-        // ---------- 底部「系统设置」按钮 ----------
-        for (size_t i = 0; i < hits.size(); ++i) {
-            const auto& hit = hits[i];
-            if (hit.action != kCcOpenSystemSettings) continue;
-            const bool hovered = (static_cast<int>(i) == hoverIndex);
-            const RectDip rc{hit.left, hit.top, hit.right, hit.bottom};
-
-            LiquidGlass::DrawGlassPill(ctx, D2D1::RectF(rc.l * s, rc.t * s, rc.r * s, rc.b * s), 12.0f * s,
-                                       hovered, false, D2D1::ColorF(0, 0, 0, 0), dark, s);
-
-            const float iconCx = (rc.l + 22.0f) * s;
-            MacIcons::DrawChevron(ctx, iconCx, rc.Cy() * s, 10.0f * s, textBrush.get(), true);
-            if (m_titleFormat) m_titleFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            DrawTextLine(m_gfx, ctx, m_titleFormat.get(), L"打开系统设置", rc.l * s, rc.t * s, rc.Width() * s,
-                         rc.Height() * s, textBrush.get());
-            if (m_titleFormat) m_titleFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            RedrawDetails(ctx, s);
         }
     });
 }
 
+void ControlCenterWindow::RedrawHome(ID2D1DeviceContext* ctx, float s) {
+    const bool dark = m_theme.dark;
+    SystemControls::State sys;
+    {
+        std::lock_guard<std::mutex> lock(m_dataMtx);
+        sys = m_sys;
+    }
+
+    winrt::com_ptr<ID2D1SolidColorBrush> text, dim, tileOff, accent, track, fill, white, hover;
+    ctx->CreateSolidColorBrush(m_theme.tooltipText.ToD2D(), text.put());
+    D2D1_COLOR_F dimCol = m_theme.tooltipText.ToD2D();
+    dimCol.a *= 0.62f;
+    ctx->CreateSolidColorBrush(dimCol, dim.put());
+    ctx->CreateSolidColorBrush(SurfaceFill(dark, 0.08f), tileOff.put());
+    ctx->CreateSolidColorBrush(AccentFill(dark), accent.put());
+    ctx->CreateSolidColorBrush(SurfaceFill(dark, 0.18f), track.put());
+    ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f), fill.put());
+    ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), white.put());
+    ctx->CreateSolidColorBrush(SurfaceFill(dark, 0.10f), hover.put());
+
+    // ---- 标题 ----
+    DrawText(ctx, m_titleFormat.get(), L"控制中心", kPad * s, kHeaderY * s, 92.0f * s, 32.0f * s,
+             text.get());
+
+    // ---- 连接状态胶囊 ----
+    {
+        const RectDip pill{115.0f, 17.0f, 260.0f, 47.0f};
+        FillRound(ctx, {pill.l * s, pill.t * s, pill.r * s, pill.b * s}, 15.0f * s, tileOff.get());
+        std::wstring label = L"未连接";
+        if (sys.ethernet) {
+            label = L"以太网";
+        } else if (!sys.ssid.empty()) {
+            label = sys.ssid;
+        } else if (!sys.wifi.available) {
+            label = L"无 Wi-Fi";
+        }
+        DrawText(ctx, m_bodyFormat.get(), label, (pill.l + 9.0f) * s, pill.t * s,
+                 (pill.Width() - 18.0f) * s, pill.Height() * s, dim.get());
+    }
+
+    // ---- 电池 ----
+    if (sys.batteryAvailable) {
+        wchar_t buf[32]{};
+        swprintf_s(buf, L"%d%%", sys.battery);
+        DrawText(ctx, m_glyphFormat.get(), buf, (kPanelW - kPad - 34.0f - 70.0f) * s, kHeaderY * s,
+                 70.0f * s, 32.0f * s, dim.get());
+    }
+
+    // ---- 齿轮 ----
+    {
+        const float cx = (kPanelW - kPad - 17.0f) * s;
+        const float cy = (kHeaderY + 16.0f) * s;
+        DrawGlyph(ctx, m_hoverIndex >= 0 &&
+                                m_hoverIndex < static_cast<int>(m_hits.size()) &&
+                                m_hits[m_hoverIndex].action == kCcOpenSettings
+                            ? white.get()
+                            : dim.get(),
+                   kCcOpenSettings, cx, cy, 15.0f * s);
+    }
+
+    // ---- 2×2 磁贴 ----
+    const auto drawTile = [&](float x, float y, int action, const std::wstring& title,
+                              const std::wstring& subtitle, bool available, bool on, bool detail) {
+        const RectDip rc{x, y, x + kTileW, y + kTileH};
+        const float alpha = available ? 1.0f : 0.45f;
+        FillRound(ctx, {rc.l * s, rc.t * s, rc.r * s, rc.b * s}, 18.0f * s,
+                  (on && available) ? accent.get() : tileOff.get());
+        // 图标底圆
+        D2D1_COLOR_F iconBg = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f * alpha);
+        winrt::com_ptr<ID2D1SolidColorBrush> iconBrush;
+        ctx->CreateSolidColorBrush(iconBg, iconBrush.put());
+        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F((rc.l + 30.0f) * s, (rc.t + 36.0f) * s),
+                                       17.0f * s, 17.0f * s),
+                         iconBrush.get());
+        DrawGlyph(ctx, on && available ? white.get() : text.get(), action,
+                  (rc.l + 30.0f) * s, (rc.t + 36.0f) * s, 14.0f * s);
+
+        const float textWidth = (detail ? 74.0f : 100.0f) * s;
+        DrawText(ctx, m_bodyFormat.get(), title, (rc.l + 56.0f) * s, (rc.t + 12.0f) * s, textWidth,
+                 24.0f * s, on && available ? white.get() : text.get());
+        DrawText(ctx, m_smallFormat.get(), subtitle, (rc.l + 56.0f) * s, (rc.t + 40.0f) * s,
+                 textWidth, 18.0f * s, dim.get());
+        if (detail) {
+            winrt::com_ptr<ID2D1SolidColorBrush> sep;
+            ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.12f), sep.put());
+            ctx->DrawLine(D2D1::Point2F((rc.r - 38.0f) * s, (rc.t + 1.0f) * s),
+                          D2D1::Point2F((rc.r - 38.0f) * s, (rc.b - 1.0f) * s), sep.get(), 1.0f * s);
+            DrawGlyph(ctx, dim.get(), kGlyphRight, (rc.r - 19.0f) * s, (rc.t + 36.0f) * s,
+                      10.0f * s);
+        }
+    };
+
+    const std::wstring onOff = [](bool available, bool on) -> std::wstring {
+        return !available ? L"不可用" : (on ? L"已开启" : L"已关闭");
+    }(sys.wifi.available, sys.wifi.on);
+
+    drawTile(kPad, kTileRow1Y, kCcToggleWifi, L"Wi-Fi",
+             sys.ssid.empty() ? onOff : sys.ssid, sys.wifi.available, sys.wifi.on, true);
+    drawTile(kTileRightX, kTileRow1Y, kCcToggleBluetooth, L"蓝牙",
+             sys.bluetooth.available ? (sys.bluetooth.on ? L"已开启" : L"已关闭") : L"不可用",
+             sys.bluetooth.available, sys.bluetooth.on, true);
+
+    std::wstring hotspotText;
+    if (!sys.hotspotAvailable) {
+        hotspotText = sys.hotspotReason == L"no-network"    ? L"未连接网络"
+                      : sys.hotspotReason == L"policy"      ? L"已被策略禁用"
+                      : sys.hotspotReason == L"hardware"    ? L"网卡不支持"
+                                                            : L"不可用";
+    } else {
+        hotspotText = sys.hotspotOn ? L"已开启" : L"已关闭";
+    }
+    drawTile(kPad, kTileRow2Y, kCcToggleHotspot, L"移动热点", hotspotText, sys.hotspotAvailable,
+             sys.hotspotOn, false);
+    drawTile(kTileRightX, kTileRow2Y, kCcToggleAirplane, L"飞行模式",
+             sys.airplaneAvailable ? (sys.airplaneOn ? L"已开启" : L"已关闭") : L"不可用",
+             sys.airplaneAvailable, sys.airplaneOn, false);
+
+    // ---- 滑杆 ----
+    const auto drawSlider = [&](float y, int action, int value, bool available, bool muted,
+                                const std::wstring& emptyHint) {
+        const RectDip rc{kPad, y, kPad + kInnerW, y + kSliderH};
+        FillRound(ctx, {rc.l * s, rc.t * s, rc.r * s, rc.b * s}, 14.0f * s, tileOff.get());
+        DrawGlyph(ctx, available ? (muted ? dim.get() : text.get()) : dim.get(), action,
+                  (kPad + 28.0f) * s, (y + 20.0f) * s, 13.0f * s);
+        if (!available) {
+            DrawText(ctx, m_bodyFormat.get(), emptyHint, (kPad + 62.0f) * s, y * s,
+                     (kInnerW - 70.0f) * s, kSliderH * s, dim.get());
+            return;
+        }
+        // 轨道
+        const float trackY = (y + 17.0f) * s;
+        const float trackLeft = kSliderTrackX * s;
+        FillRound(ctx, {trackLeft, trackY, trackLeft + kSliderTrackW * s, trackY + 6.0f * s},
+                  3.0f * s, track.get());
+        const float ratio = std::clamp(value / 100.0f, 0.0f, 1.0f);
+        FillRound(ctx, {trackLeft, trackY, trackLeft + kSliderTrackW * s * ratio, trackY + 6.0f * s},
+                  3.0f * s, muted ? dim.get() : accent.get());
+        // 手柄（圆心跟着填充端点走）
+        ctx->FillEllipse(
+            D2D1::Ellipse(D2D1::Point2F(trackLeft + kSliderTrackW * s * ratio, (y + 20.0f) * s),
+                          9.0f * s, 9.0f * s),
+            white.get());
+        wchar_t buf[16]{};
+        swprintf_s(buf, L"%d%%", value);
+        DrawText(ctx, m_glyphFormat.get(), buf, kSliderValueX * s, y * s, 56.0f * s, kSliderH * s,
+                 dim.get());
+    };
+
+    drawSlider(kSlider1Y, kCcSetVolume, sys.audioAvailable ? sys.volume : 0, sys.audioAvailable,
+               sys.muted, L"没有可用的音频输出");
+    drawSlider(kSlider2Y, kCcSetBrightness, sys.brightnessAvailable ? sys.brightness : 0,
+               sys.brightnessAvailable, false, L"当前显示器不支持调节亮度");
+
+    // ---- 选择器按钮（点一下切到下一个设备）----
+    const auto drawPicker = [&](float x, float y, const std::wstring& label, bool enabled) {
+        const RectDip rc{x, y, x + kPickerW, y + kPickerH};
+        FillRound(ctx, {rc.l * s, rc.t * s, rc.r * s, rc.b * s}, 10.0f * s, tileOff.get());
+        DrawText(ctx, m_smallFormat.get(), label, (rc.l + 8.0f) * s, rc.t * s, (rc.Width() - 16.0f) * s,
+                 rc.Height() * s, enabled ? text.get() : dim.get());
+    };
+
+    std::wstring outputName = L"音频输出";
+    for (const auto& item : sys.outputs) {
+        if (item.id == sys.output && !item.name.empty()) {
+            outputName = item.name;
+            break;
+        }
+    }
+    std::wstring displayName = L"显示器";
+    for (const auto& item : sys.displays) {
+        if (item.id == sys.display && !item.name.empty()) {
+            displayName = item.name;
+            break;
+        }
+    }
+    drawPicker(kPad, kPickerY, outputName, !sys.outputs.empty());
+    drawPicker(kTileRightX, kPickerY, displayName, !sys.displays.empty());
+
+    // ---- 托盘 ----
+    if (sys.trayAvailable) {
+        const RectDip rc{kPad, kTrayY, kPad + kInnerW, kTrayY + kTrayH};
+        FillRound(ctx, {rc.l * s, rc.t * s, rc.r * s, rc.b * s}, 12.0f * s, tileOff.get());
+        DrawGlyph(ctx, text.get(), kCcOpenTray, (kPad + 28.0f) * s, (kTrayY + 20.0f) * s, 13.0f * s);
+        DrawText(ctx, m_bodyFormat.get(), L"系统托盘图标", (kPad + 54.0f) * s, kTrayY * s,
+                 (kInnerW - 62.0f) * s, kTrayH * s, text.get());
+    }
+
+    // ---- hover 高亮（只提亮按钮类，磁贴本体不叠层，避免盖住文字）----
+    if (m_hoverIndex >= 0 && m_hoverIndex < static_cast<int>(m_hits.size())) {
+        const auto& h = m_hits[m_hoverIndex];
+        if (h.kind == HitKind::Button) {
+            const RectDip rc{h.left, h.top, h.right, h.bottom};
+            FillRound(ctx, {rc.l * s, rc.t * s, rc.r * s, rc.b * s}, 10.0f * s, hover.get());
+        }
+    }
+}
+
+void ControlCenterWindow::RedrawDetails(ID2D1DeviceContext* ctx, float s) {
+    const bool dark = m_theme.dark;
+    const bool wifiPage = (m_page == 1);
+    SystemControls::State sys;
+    std::vector<NetworkControls::Network> networks;
+    std::vector<NetworkControls::Device> devices;
+    bool fresh = false;
+    bool loading = false;
+    std::wstring connectSsid;
+    int connectStatus = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_dataMtx);
+        sys = m_sys;
+        networks = m_networks;
+        devices = m_devices;
+        fresh = wifiPage ? m_networksFresh : m_devicesFresh;
+        loading = m_loading;
+        connectSsid = m_connectSsid;
+        connectStatus = m_connectStatus;
+    }
+
+    winrt::com_ptr<ID2D1SolidColorBrush> text, dim, tileOff, accent, white, connectedBg;
+    ctx->CreateSolidColorBrush(m_theme.tooltipText.ToD2D(), text.put());
+    D2D1_COLOR_F dimCol = m_theme.tooltipText.ToD2D();
+    dimCol.a *= 0.62f;
+    ctx->CreateSolidColorBrush(dimCol, dim.put());
+    ctx->CreateSolidColorBrush(SurfaceFill(dark, 0.08f), tileOff.put());
+    ctx->CreateSolidColorBrush(AccentFill(dark), accent.put());
+    ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f), white.put());
+    ctx->CreateSolidColorBrush(SurfaceFill(dark, 0.13f), connectedBg.put());
+
+    // 返回
+    DrawGlyph(ctx, text.get(), kCcBack, (kPad + 14.0f) * s, (kHeaderY + 16.0f) * s, 10.0f * s);
+    DrawText(ctx, m_titleFormat.get(), wifiPage ? L"Wi-Fi" : L"蓝牙", 60.0f * s, kHeaderY * s,
+             200.0f * s, 32.0f * s, text.get());
+
+    // 右上开关
+    {
+        const bool available = wifiPage ? sys.wifi.available : sys.bluetooth.available;
+        const bool on = wifiPage ? sys.wifi.on : sys.bluetooth.on;
+        const RectDip rc{kPanelW - kPad - 54.0f, kHeaderY + 4.0f, kPanelW - kPad, kHeaderY + 30.0f};
+        FillRound(ctx, {rc.l * s, rc.t * s, rc.r * s, rc.b * s}, 13.0f * s,
+                  on ? accent.get() : tileOff.get());
+        DrawText(ctx, m_smallFormat.get(), on ? L"开" : L"关", rc.l * s, rc.t * s, rc.Width() * s,
+                 rc.Height() * s, available ? text.get() : dim.get());
+    }
+
+    // 底部按钮
+    const auto drawFooterButton = [&](float x, float w, const std::wstring& label, bool enabled,
+                                      bool highlighted) {
+        const RectDip rc{x, kFooterY, x + w, kFooterY + kFooterH};
+        FillRound(ctx, {rc.l * s, rc.t * s, rc.r * s, rc.b * s}, 10.0f * s,
+                  highlighted ? accent.get() : tileOff.get());
+        DrawText(ctx, m_smallFormat.get(), label, (rc.l + 8.0f) * s, rc.t * s, (rc.Width() - 16.0f) * s,
+                 rc.Height() * s, enabled ? text.get() : dim.get());
+    };
+    if (wifiPage) {
+        drawFooterButton(kPad, 248.0f, L"更多 Wi-Fi 设置", true, false);
+        drawFooterButton(kPanelW - kPad - 86.0f, 86.0f, L"刷新", sys.wifi.available, m_scanRequested);
+    } else {
+        drawFooterButton(kPad, kInnerW, L"更多蓝牙设置", true, false);
+    }
+
+    // 列表
+    const int total = wifiPage ? static_cast<int>(networks.size()) : static_cast<int>(devices.size());
+    const bool on = wifiPage ? sys.wifi.on : sys.bluetooth.on;
+    const bool available = wifiPage ? sys.wifi.available : sys.bluetooth.available;
+
+    std::wstring message;
+    if (loading || !fresh) {
+        message = L"正在读取…";
+    } else if (!available) {
+        message = L"当前不可用";
+    } else if (!on) {
+        message = L"已关闭";
+    } else if (total == 0) {
+        message = wifiPage ? L"附近没有找到网络" : L"没有找到已配对的设备";
+    }
+    if (!message.empty()) {
+        DrawText(ctx, m_bodyFormat.get(), message, kPad * s, kListTop * s, kInnerW * s,
+                 (kFooterY - kListTop) * s, dim.get());
+        return;
+    }
+
+    for (int i = 0; i < kVisibleRows && i + m_scroll < total; ++i) {
+        const float y = kListTop + static_cast<float>(i) * kListRowH;
+        const RectDip rc{kPad, y, kPad + kInnerW, y + kListRowVisual};
+        bool connected = false;
+        std::wstring name, subtitle;
+        int signal = 0;
+        if (wifiPage) {
+            const auto& net = networks[static_cast<std::size_t>(i + m_scroll)];
+            connected = net.connected;
+            name = net.ssid;
+            signal = net.signal;
+            if (connected) {
+                subtitle = L"已连接";
+            } else if (connectSsid == net.ssid && connectStatus == 1) {
+                subtitle = L"正在连接…";
+            } else if (connectSsid == net.ssid && connectStatus == 2) {
+                subtitle = L"连接失败，请重试";
+            } else if (connectSsid == net.ssid && connectStatus == 3) {
+                subtitle = L"请在 Windows 设置中连接";
+            } else {
+                subtitle = net.secured ? L"安全" : L"开放网络";
+            }
+        } else {
+            const auto& dev = devices[static_cast<std::size_t>(i + m_scroll)];
+            connected = dev.connected;
+            name = dev.name;
+            subtitle = dev.connected ? L"已连接" : (dev.paired ? L"已配对 · 未连接" : L"未配对");
+        }
+        FillRound(ctx, {rc.l * s, rc.t * s, rc.r * s, rc.b * s}, 8.0f * s,
+                  connected ? connectedBg.get() : tileOff.get());
+        // 左侧信号图标
+        DrawGlyph(ctx, text.get(), wifiPage ? kCcToggleWifi : kCcToggleBluetooth,
+                  (kPad + 14.0f) * s, (y + 22.0f) * s, 10.0f * s);
+        (void)signal;
+        DrawText(ctx, m_bodyFormat.get(), name, (kPad + 32.0f) * s, (y + 2.0f) * s,
+                 (kInnerW - 120.0f) * s, 22.0f * s, text.get());
+        DrawText(ctx, m_smallFormat.get(), subtitle, (kPad + 32.0f) * s, (y + 22.0f) * s,
+                 (kInnerW - 120.0f) * s, 18.0f * s, dim.get());
+
+        // 行右侧按钮
+        const RectDip btn{kPanelW - kPad - 76.0f, y + 6.0f, kPanelW - kPad, y + 38.0f};
+        const bool isAction = wifiPage ? true : !connected;
+        if (isAction) {
+            FillRound(ctx, {btn.l * s, btn.t * s, btn.r * s, btn.b * s}, 8.0f * s,
+                      connected ? tileOff.get() : accent.get());
+            const wchar_t* label = wifiPage ? (connected ? L"断开" : L"连接")
+                                           : (connected ? L"已连接" : L"配对");
+            DrawText(ctx, m_smallFormat.get(), label, btn.l * s, btn.t * s, btn.Width() * s,
+                     btn.Height() * s, connected ? dim.get() : white.get());
+        }
+    }
+
+    // hover
+    if (m_hoverIndex >= 0 && m_hoverIndex < static_cast<int>(m_hits.size())) {
+        const auto& h = m_hits[m_hoverIndex];
+        if (h.kind == HitKind::Button) {
+            winrt::com_ptr<ID2D1SolidColorBrush> hover;
+            ctx->CreateSolidColorBrush(SurfaceFill(dark, 0.10f), hover.put());
+            const RectDip rc{h.left, h.top, h.right, h.bottom};
+            FillRound(ctx, {rc.l * s, rc.t * s, rc.r * s, rc.b * s}, 10.0f * s, hover.get());
+        }
+    }
+}
+
+// 简化的矢量图标：只用直线 + 圆，避免依赖字形在不同机器上的差异。
+void ControlCenterWindow::DrawGlyph(ID2D1DeviceContext* ctx, ID2D1Brush* brush, int action,
+                                    float cx, float cy, float size) {
+    if (!ctx || !brush) return;
+    const float s = size;
+    winrt::com_ptr<ID2D1SolidColorBrush> stroke;
+    ctx->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), stroke.put());
+    // 借用调用方画笔的颜色，保证图标与文字同色
+    winrt::com_ptr<ID2D1SolidColorBrush> solid;
+    if (SUCCEEDED(brush->QueryInterface(IID_PPV_ARGS(solid.put()))) && solid) {
+        stroke->SetColor(solid->GetColor());
+    }
+    const float w = std::max(1.0f, s * 0.12f);
+    auto line = [&](float x1, float y1, float x2, float y2) {
+        ctx->DrawLine(D2D1::Point2F(cx + x1 * s, cy + y1 * s), D2D1::Point2F(cx + x2 * s, cy + y2 * s),
+                      stroke.get(), w);
+    };
+
+    switch (action) {
+        case kCcToggleWifi:
+        case kCcOpenWifiPage: {
+            // 三段同心圆 + 底部圆点
+            for (int i = 0; i < 3; ++i) {
+                const float radius = (0.28f + 0.24f * i) * s;
+                ctx->DrawEllipse(
+                    D2D1::Ellipse(D2D1::Point2F(cx, cy + 0.42f * s), radius, radius), stroke.get(), w);
+            }
+            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + 0.42f * s), 0.07f * s, 0.07f * s),
+                             stroke.get());
+            break;
+        }
+        case kCcToggleBluetooth:
+        case kCcOpenBluetoothPage: {
+            line(0.0f, -0.55f, 0.0f, 0.55f);
+            line(0.0f, -0.55f, 0.34f, -0.26f);
+            line(0.34f, -0.26f, -0.20f, 0.22f);
+            line(0.0f, 0.55f, 0.34f, 0.26f);
+            line(0.34f, 0.26f, -0.20f, -0.22f);
+            break;
+        }
+        case kCcToggleHotspot: {
+            line(0.0f, -0.50f, 0.0f, 0.10f);
+            ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + 0.30f * s), 0.26f * s, 0.26f * s),
+                             stroke.get(), w);
+            ctx->FillRectangle(
+                D2D1::RectF(cx - 0.30f * s, cy + 0.24f * s, cx + 0.30f * s, cy + 0.40f * s),
+                stroke.get());
+            break;
+        }
+        case kCcToggleAirplane: {
+            line(-0.50f, 0.10f, 0.50f, 0.10f);
+            line(0.0f, -0.50f, 0.0f, 0.50f);
+            line(-0.34f, 0.34f, 0.34f, 0.34f);
+            line(0.0f, -0.50f, -0.22f, -0.10f);
+            line(0.0f, -0.50f, 0.22f, -0.10f);
+            break;
+        }
+        case kCcSetVolume:
+        case kCcToggleMute: {
+            ctx->FillRectangle(D2D1::RectF(cx - 0.48f * s, cy - 0.18f * s, cx - 0.26f * s, cy + 0.18f * s),
+                               stroke.get());
+            ctx->FillRectangle(D2D1::RectF(cx - 0.26f * s, cy - 0.38f * s, cx - 0.06f * s, cy + 0.38f * s),
+                               stroke.get());
+            // 声波
+            ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx - 0.06f * s, cy), 0.34f * s, 0.34f * s),
+                             stroke.get(), w);
+            ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx - 0.06f * s, cy), 0.50f * s, 0.50f * s),
+                             stroke.get(), w);
+            break;
+        }
+        case kCcSetBrightness: {
+            ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 0.24f * s, 0.24f * s), stroke.get());
+            for (int i = 0; i < 8; ++i) {
+                const float angle = i * 3.14159265f / 4.0f;
+                const float c = std::cos(angle), sn = std::sin(angle);
+                line(0.34f * c, 0.34f * sn, 0.52f * c, 0.52f * sn);
+            }
+            break;
+        }
+        case kCcBack: {
+            line(0.30f, -0.42f, -0.22f, 0.0f);
+            line(-0.22f, 0.0f, 0.30f, 0.42f);
+            break;
+        }
+        case kCcOpenTray: {
+            ctx->DrawRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(cx - 0.44f * s, cy - 0.34f * s, cx + 0.44f * s,
+                                              cy + 0.30f * s),
+                                  0.12f * s, 0.12f * s),
+                stroke.get(), w);
+            for (int i = 0; i < 3; ++i) {
+                ctx->FillEllipse(
+                    D2D1::Ellipse(D2D1::Point2F(cx + (i - 1) * 0.20f * s, cy - 0.02f * s),
+                                  0.06f * s, 0.06f * s),
+                    stroke.get());
+            }
+            break;
+        }
+        case kCcOpenSettings: {
+            ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 0.40f * s, 0.40f * s), stroke.get(),
+                             w);
+            ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 0.16f * s, 0.16f * s), stroke.get(),
+                             w);
+            for (int i = 0; i < 8; ++i) {
+                const float angle = i * 3.14159265f / 4.0f;
+                const float c = std::cos(angle), sn = std::sin(angle);
+                line(0.40f * c, 0.40f * sn, 0.56f * c, 0.56f * sn);
+            }
+            break;
+        }
+        case kGlyphRight:
+        default: {
+            // 「›」箭头（磁贴里的详情入口）
+            line(-0.10f, -0.32f, 0.22f, 0.0f);
+            line(0.22f, 0.0f, -0.10f, 0.32f);
+            break;
+        }
+    }
+}
+
+// ============================ 交互 ============================
+
 int ControlCenterWindow::HitTest(float dipX, float dipY) const {
-    const float lx = dipX - m_shadowPadDip;
-    const float ly = dipY - m_shadowPadDip;
-    if (lx < 0.0f || lx > kPanelW || ly < 0.0f || ly > kPanelH) return -1;
-    for (size_t i = 0; i < m_hits.size(); ++i) {
-        const auto& h = m_hits[i];
-        if (lx >= h.left && lx <= h.right && ly >= h.top && ly <= h.bottom) return static_cast<int>(i);
+    // 后加入的优先（详情页的按钮覆盖在列表行之上）。
+    for (int i = static_cast<int>(m_hits.size()) - 1; i >= 0; --i) {
+        const auto& h = m_hits[static_cast<std::size_t>(i)];
+        if (dipX >= h.left && dipX < h.right && dipY >= h.top && dipY < h.bottom) return i;
     }
     return -1;
 }
 
-void ControlCenterWindow::ApplySliderValue(int hitIndex, float dipX) {
-    if (hitIndex < 0 || static_cast<size_t>(hitIndex) >= m_hits.size()) return;
-    const auto& hit = m_hits[hitIndex];
-    if (hit.kind != HitKind::Slider || !hit.enabled) return;
+void ControlCenterWindow::ApplySlider(int index, float dipX) {
+    if (index < 0 || index >= static_cast<int>(m_hits.size())) return;
+    const auto& h = m_hits[static_cast<std::size_t>(index)];
+    if (h.kind != HitKind::Slider || !h.enabled) return;
 
-    const float trackL = hit.left + 46.0f;
-    const float trackR = hit.right - 16.0f;
-    if (trackR <= trackL) return;
-    const float value = std::clamp((dipX - trackL) / (trackR - trackL), 0.0f, 1.0f);
+    const float ratio = std::clamp((dipX - kSliderTrackX) / kSliderTrackW, 0.0f, 1.0f);
+    const int value = static_cast<int>(std::lround(ratio * 100.0f));
 
-    if (hit.action == kCcSetVolume) {
-        m_state.volume = value;
-        m_state.muted = (value < 0.005f);
-    } else if (hit.action == kCcSetBrightness) {
-        m_state.brightness = static_cast<int>(std::lround(value * 100.0f));
-    } else {
-        return;
+    if (h.action == kCcSetVolume) {
+        {
+            std::lock_guard<std::mutex> lock(m_dataMtx);
+            m_sys.volume = value;
+            m_sys.muted = value == 0;
+        }
+        PostJob([this, value] { SystemControls::SetVolume(value); });
+    } else if (h.action == kCcSetBrightness) {
+        std::wstring display;
+        {
+            std::lock_guard<std::mutex> lock(m_dataMtx);
+            m_sys.brightness = value;
+            display = m_sys.display;
+        }
+        PostJob([this, display, value] { SystemControls::SetBrightness(display, value); });
     }
     RedrawContent();
-    if (m_onAction) m_onAction(hit.action, value);
 }
 
-void ControlCenterWindow::ActivateTile(int hitIndex) {
-    if (hitIndex < 0 || static_cast<size_t>(hitIndex) >= m_hits.size()) return;
-    const auto& hit = m_hits[hitIndex];
-    if (hit.kind != HitKind::Tile) return;
+void ControlCenterWindow::ActivateHit(int index) {
+    if (index < 0 || index >= static_cast<int>(m_hits.size())) return;
+    const auto& h = m_hits[static_cast<std::size_t>(index)];
+    if (!h.enabled) return;
 
-    // 无线控制不可用时不要静默失败：交给宿主决定退回设置页。
-    if (m_onAction) m_onAction(hit.action, 0.0f);
+    SystemControls::State sys;
+    std::vector<NetworkControls::Network> networks;
+    std::vector<NetworkControls::Device> devices;
+    {
+        std::lock_guard<std::mutex> lock(m_dataMtx);
+        sys = m_sys;
+        networks = m_networks;
+        devices = m_devices;
+    }
+
+    switch (h.action) {
+        case kCcToggleWifi: {
+            if (!sys.wifi.available) {
+                SystemControls::OpenWifiSettings();
+                break;
+            }
+            const bool next = !sys.wifi.on;
+            {
+                std::lock_guard<std::mutex> lock(m_dataMtx);
+                m_sys.wifi.on = next;
+            }
+            RedrawContent();
+            PostJob([this, next] {
+                if (!SystemControls::SetRadio(true, next)) {
+                    LOG(L"ControlCenter: Wi-Fi 切换被系统拒绝，打开设置页");
+                    SystemControls::OpenWifiSettings();
+                }
+            });
+            RequestRefresh(false);
+            break;
+        }
+        case kCcToggleBluetooth: {
+            if (!sys.bluetooth.available) {
+                SystemControls::OpenBluetoothSettings();
+                break;
+            }
+            const bool next = !sys.bluetooth.on;
+            {
+                std::lock_guard<std::mutex> lock(m_dataMtx);
+                m_sys.bluetooth.on = next;
+            }
+            RedrawContent();
+            PostJob([this, next] {
+                if (!SystemControls::SetRadio(false, next)) {
+                    SystemControls::OpenBluetoothSettings();
+                }
+            });
+            RequestRefresh(false);
+            break;
+        }
+        case kCcToggleHotspot: {
+            if (!sys.hotspotAvailable) {
+                SystemControls::OpenHotspotSettings();
+                break;
+            }
+            const bool next = !sys.hotspotOn;
+            {
+                std::lock_guard<std::mutex> lock(m_dataMtx);
+                m_sys.hotspotOn = next;
+            }
+            RedrawContent();
+            PostJob([this, next] {
+                if (!SystemControls::SetHotspot(next)) SystemControls::OpenHotspotSettings();
+            });
+            break;
+        }
+        case kCcToggleAirplane: {
+            if (!sys.airplaneAvailable) {
+                SystemControls::OpenAirplaneModeSettings();
+                break;
+            }
+            const bool next = !sys.airplaneOn;
+            {
+                std::lock_guard<std::mutex> lock(m_dataMtx);
+                m_sys.airplaneOn = next;
+            }
+            RedrawContent();
+            PostJob([this, next] {
+                if (!SystemControls::SetAirplane(next)) SystemControls::OpenAirplaneModeSettings();
+            });
+            RequestRefresh(false);
+            break;
+        }
+        case kCcToggleMute: {
+            const bool next = !sys.muted;
+            {
+                std::lock_guard<std::mutex> lock(m_dataMtx);
+                m_sys.muted = next;
+            }
+            RedrawContent();
+            PostJob([this, next] { SystemControls::SetMute(next); });
+            break;
+        }
+        case kCcOpenWifiPage:
+            ChangePage(1);
+            break;
+        case kCcOpenBluetoothPage:
+            ChangePage(2);
+            break;
+        case kCcBack:
+            ChangePage(0);
+            break;
+        case kCcCycleOutput: {
+            if (sys.outputs.size() < 2) {
+                SystemControls::OpenSoundSettings();
+                break;
+            }
+            std::size_t current = 0;
+            for (std::size_t i = 0; i < sys.outputs.size(); ++i) {
+                if (sys.outputs[i].id == sys.output) current = i;
+            }
+            const auto& next = sys.outputs[(current + 1) % sys.outputs.size()];
+            {
+                std::lock_guard<std::mutex> lock(m_dataMtx);
+                m_sys.output = next.id;
+            }
+            RedrawContent();
+            const std::wstring id = next.id;
+            PostJob([this, id] { SystemControls::SetOutput(id); });
+            break;
+        }
+        case kCcCycleDisplay: {
+            if (sys.displays.size() < 2) break;
+            std::size_t current = 0;
+            for (std::size_t i = 0; i < sys.displays.size(); ++i) {
+                if (sys.displays[i].id == sys.display) current = i;
+            }
+            const auto& next = sys.displays[(current + 1) % sys.displays.size()];
+            {
+                std::lock_guard<std::mutex> lock(m_dataMtx);
+                m_selectedDisplay = next.id;
+                m_sys.display = next.id;
+            }
+            RedrawContent();
+            RequestRefresh(true);
+            break;
+        }
+        case kCcOpenTray: {
+            const POINT anchor{m_anchorX, m_anchorY};
+            Hide();
+            PostJob([anchor] { SystemControls::OpenTrayOverflow(anchor); });
+            break;
+        }
+        case kCcOpenSettings:
+            SystemControls::OpenDisplaySettings();
+            break;
+        case kCcWifiScan: {
+            {
+                std::lock_guard<std::mutex> lock(m_dataMtx);
+                m_scanRequested = true;
+                m_networksFresh = false;
+            }
+            RedrawContent();
+            RequestNetworks(true);
+            break;
+        }
+        case kCcWifiMoreSettings:
+            SystemControls::OpenWifiSettings();
+            break;
+        case kCcBluetoothMoreSettings:
+            SystemControls::OpenBluetoothSettings();
+            break;
+        case kCcWifiConnect: {
+            if (h.index < 0 || h.index >= static_cast<int>(networks.size())) break;
+            const auto& net = networks[static_cast<std::size_t>(h.index)];
+            if (net.connected) {
+                PostJob([] { NetworkControls::Disconnect(); });
+                {
+                    std::lock_guard<std::mutex> lock(m_dataMtx);
+                    for (auto& item : m_networks) {
+                        if (item.ssid == net.ssid) item.connected = false;
+                    }
+                }
+                RedrawContent();
+                RequestNetworks(false);
+                break;
+            }
+            if (net.known) {
+                {
+                    std::lock_guard<std::mutex> lock(m_dataMtx);
+                    m_connectSsid = net.ssid;
+                    m_connectStatus = 1;
+                }
+                RedrawContent();
+                const std::wstring ssid = net.ssid;
+                PostJob([this, ssid] {
+                    const auto result = NetworkControls::Connect(ssid, {});
+                    int status = 0;
+                    if (result == NetworkControls::ConnectResult::NeedsPassword) {
+                        status = 3;
+                        SystemControls::OpenWifiSettings();
+                    } else if (result == NetworkControls::ConnectResult::Started) {
+                        status = 1;
+                    } else if (result == NetworkControls::ConnectResult::Unsupported) {
+                        status = 3;
+                        SystemControls::OpenWifiSettings();
+                    } else {
+                        status = 2;
+                    }
+                    std::lock_guard<std::mutex> lock(m_dataMtx);
+                    m_connectStatus = status;
+                    m_connectSsid = ssid;
+                });
+                break;
+            }
+            if (!net.secured) {
+                {
+                    std::lock_guard<std::mutex> lock(m_dataMtx);
+                    m_connectSsid = net.ssid;
+                    m_connectStatus = 1;
+                }
+                RedrawContent();
+                const std::wstring ssid = net.ssid;
+                PostJob([this, ssid] {
+                    const auto result = NetworkControls::Connect(ssid, {});
+                    std::lock_guard<std::mutex> lock(m_dataMtx);
+                    m_connectStatus =
+                        result == NetworkControls::ConnectResult::Started ? 1 : 2;
+                });
+                break;
+            }
+            OpenPasswordPrompt(net.ssid);
+            break;
+        }
+        case kCcBluetoothPair: {
+            if (h.index < 0 || h.index >= static_cast<int>(devices.size())) break;
+            const auto& dev = devices[static_cast<std::size_t>(h.index)];
+            const std::wstring id = dev.id;
+            PostJob([this, id] {
+                if (!NetworkControls::PairDevice(id)) {
+                    LOG(L"ControlCenter: 蓝牙配对失败，打开设置页");
+                    SystemControls::OpenBluetoothSettings();
+                }
+            });
+            break;
+        }
+        default:
+            break;
+    }
 }
+
+// ============================ 密码输入 ============================
+
+void ControlCenterWindow::OpenPasswordPrompt(const std::wstring& ssid) {
+    if (m_pwdHwnd) DestroyWindow(m_pwdHwnd);
+    m_pendingPasswordSsid = ssid;
+
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.hInstance = m_hInst;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpfnWndProc = &ControlCenterWindow::WndProc;
+        wc.lpszClassName = kPwdClass;
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        RegisterClassExW(&wc);
+        registered = true;
+    }
+
+    RECT panel{};
+    GetWindowRect(m_hwnd, &panel);
+    const int w = static_cast<int>(300.0f * m_dpiScale);
+    const int h = static_cast<int>(104.0f * m_dpiScale);
+    const int x = panel.left + (panel.right - panel.left - w) / 2;
+    const int y = panel.top + (panel.bottom - panel.top - h) / 2;
+
+    m_pwdHwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kPwdClass, L"输入 Wi-Fi 密码",
+                                WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, w, h, m_hwnd, nullptr,
+                                m_hInst, this);
+    if (!m_pwdHwnd) return;
+
+    const int pad = static_cast<int>(10.0f * m_dpiScale);
+    CreateWindowExW(0, L"STATIC", (L"密码：" + ssid).c_str(), WS_CHILD | WS_VISIBLE, pad, pad,
+                    w - pad * 2, static_cast<int>(20.0f * m_dpiScale), m_pwdHwnd, nullptr, m_hInst,
+                    nullptr);
+    m_pwdEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL, pad,
+                                pad + static_cast<int>(24.0f * m_dpiScale), w - pad * 2,
+                                static_cast<int>(24.0f * m_dpiScale), m_pwdHwnd,
+                                reinterpret_cast<HMENU>(1), m_hInst, nullptr);
+    CreateWindowExW(0, L"BUTTON", L"连接", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+                    w - pad - static_cast<int>(80.0f * m_dpiScale),
+                    h - static_cast<int>(44.0f * m_dpiScale), static_cast<int>(80.0f * m_dpiScale),
+                    static_cast<int>(28.0f * m_dpiScale), m_pwdHwnd,
+                    reinterpret_cast<HMENU>(2), m_hInst, nullptr);
+
+    ShowWindow(m_pwdHwnd, SW_SHOW);
+    SetForegroundWindow(m_pwdHwnd);
+    if (m_pwdEdit) SetFocus(m_pwdEdit);
+}
+
+// ============================ 窗口过程 ============================
 
 LRESULT CALLBACK ControlCenterWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     ControlCenterWindow* self = nullptr;
@@ -685,22 +1408,73 @@ LRESULT CALLBACK ControlCenterWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam
     } else {
         self = reinterpret_cast<ControlCenterWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     }
-    return self ? self->HandleMessage(hwnd, msg, wParam, lParam) : DefWindowProcW(hwnd, msg, wParam, lParam);
+    if (!self) return DefWindowProcW(hwnd, msg, wParam, lParam);
+    return self->HandleMessage(hwnd, msg, wParam, lParam);
 }
 
 LRESULT ControlCenterWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    // 密码小窗的消息
+    if (m_pwdHwnd && hwnd == m_pwdHwnd) {
+        switch (msg) {
+            case WM_COMMAND: {
+                const int id = LOWORD(wParam);
+                if (id == 2) {
+                    wchar_t buf[128]{};
+                    if (m_pwdEdit) GetWindowTextW(m_pwdEdit, buf, ARRAYSIZE(buf));
+                    const std::wstring ssid = m_pendingPasswordSsid;
+                    const std::wstring password = buf;
+                    DestroyWindow(m_pwdHwnd);
+                    m_pwdHwnd = nullptr;
+                    m_pwdEdit = nullptr;
+                    {
+                        std::lock_guard<std::mutex> lock(m_dataMtx);
+                        m_connectSsid = ssid;
+                        m_connectStatus = 1;
+                    }
+                    RedrawContent();
+                    PostJob([this, ssid, password] {
+                        const auto result = NetworkControls::Connect(ssid, password);
+                        int status = 2;
+                        if (result == NetworkControls::ConnectResult::Started) {
+                            status = 1;
+                        } else if (result == NetworkControls::ConnectResult::Unsupported) {
+                            status = 3;
+                            SystemControls::OpenWifiSettings();
+                        }
+                        {
+                            std::lock_guard<std::mutex> lock(m_dataMtx);
+                            m_connectStatus = status;
+                        }
+                        NetworkControls::ForgetCreatedProfile(ssid);
+                    });
+                    return 0;
+                }
+                break;
+            }
+            case WM_CLOSE:
+                DestroyWindow(m_pwdHwnd);
+                m_pwdHwnd = nullptr;
+                m_pwdEdit = nullptr;
+                return 0;
+            default:
+                break;
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
     switch (msg) {
-        case WM_ACTIVATE:
-            if (LOWORD(wParam) == WA_INACTIVE && m_draggingSlider < 0) Hide();
+        case kCcRefreshMessage: {
+            if (!m_visible) return 0;
+            Layout();
+            RedrawContent();
             return 0;
+        }
 
         case WM_MOUSEMOVE: {
-            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
-            TrackMouseEvent(&tme);
             const float dipX = static_cast<float>(GET_X_LPARAM(lParam)) / m_dpiScale;
             const float dipY = static_cast<float>(GET_Y_LPARAM(lParam)) / m_dpiScale;
             if (m_draggingSlider >= 0) {
-                ApplySliderValue(m_draggingSlider, dipX);
+                ApplySlider(m_draggingSlider, dipX);
                 return 0;
             }
             const int hit = HitTest(dipX, dipY);
@@ -708,26 +1482,26 @@ LRESULT ControlCenterWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, L
                 m_hoverIndex = hit;
                 RedrawContent();
             }
+            // 悬停在可点项上时变成手型
+            const bool clickable =
+                hit >= 0 && m_hits[static_cast<std::size_t>(hit)].enabled &&
+                m_hits[static_cast<std::size_t>(hit)].kind != HitKind::None;
+            SetCursor(LoadCursorW(nullptr, clickable ? IDC_HAND : IDC_ARROW));
             return 0;
         }
-
-        case WM_MOUSELEAVE:
-            if (m_draggingSlider < 0 && m_hoverIndex != -1) {
-                m_hoverIndex = -1;
-                RedrawContent();
-            }
-            return 0;
 
         case WM_LBUTTONDOWN: {
             const float dipX = static_cast<float>(GET_X_LPARAM(lParam)) / m_dpiScale;
             const float dipY = static_cast<float>(GET_Y_LPARAM(lParam)) / m_dpiScale;
             const int hit = HitTest(dipX, dipY);
-            if (hit < 0) return 0;
             m_pressedIndex = hit;
-            if (m_hits[hit].kind == HitKind::Slider) {
-                m_draggingSlider = hit;
-                SetCapture(hwnd);
-                ApplySliderValue(hit, dipX);
+            if (hit >= 0) {
+                const auto& h = m_hits[static_cast<std::size_t>(hit)];
+                if (h.kind == HitKind::Slider && h.enabled) {
+                    m_draggingSlider = hit;
+                    SetCapture(m_hwnd);
+                    ApplySlider(hit, dipX);
+                }
             }
             return 0;
         }
@@ -735,24 +1509,53 @@ LRESULT ControlCenterWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, L
         case WM_LBUTTONUP: {
             const int pressed = m_pressedIndex;
             m_pressedIndex = -1;
-            const bool wasDragging = (m_draggingSlider >= 0);
-            m_draggingSlider = -1;
-            if (GetCapture() == hwnd) ReleaseCapture();
-
-            if (wasDragging) return 0;
-
+            if (m_draggingSlider >= 0) {
+                m_draggingSlider = -1;
+                if (GetCapture() == m_hwnd) ReleaseCapture();
+                return 0;
+            }
             const float dipX = static_cast<float>(GET_X_LPARAM(lParam)) / m_dpiScale;
             const float dipY = static_cast<float>(GET_Y_LPARAM(lParam)) / m_dpiScale;
             const int hit = HitTest(dipX, dipY);
-            if (hit >= 0 && hit == pressed) ActivateTile(hit);
+            if (hit >= 0 && hit == pressed) ActivateHit(hit);
             return 0;
         }
 
-        case WM_KEYDOWN:
+        case WM_MOUSEWHEEL: {
+            if (m_page == 0) return 0;
+            const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            m_scroll = std::max(0, m_scroll + (delta < 0 ? 1 : -1));
+            Layout();
+            RedrawContent();
+            return 0;
+        }
+
+        case WM_KEYDOWN: {
             if (wParam == VK_ESCAPE) {
-                Hide();
+                if (m_page != 0) {
+                    ChangePage(0);
+                } else {
+                    Hide();
+                }
                 return 0;
             }
+            if (wParam == VK_LEFT || wParam == VK_BACK) {
+                if (m_page != 0) ChangePage(0);
+                return 0;
+            }
+            return 0;
+        }
+
+        case WM_ACTIVATE: {
+            // 点到别处就收起（与 macOS 控制中心一致）
+            if (LOWORD(wParam) == WA_INACTIVE && m_visible && !m_pwdHwnd) Hide();
+            return 0;
+        }
+
+        case WM_DESTROY:
+            return 0;
+
+        default:
             break;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
