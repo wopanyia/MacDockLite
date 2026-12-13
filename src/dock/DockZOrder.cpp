@@ -104,34 +104,67 @@ void DockZOrder::Stop() {
 void DockZOrder::SetSummoned(bool on) {
     if (m_summoned == on) return;
     m_summoned = on;
+    m_force = true;  // 召唤/收回必须立即生效，用户能直接看到
     Place();
 }
 
 void DockZOrder::Request() {
+    m_refresh = true;
     if (m_pending || !m_render) return;
     m_pending = PostMessageW(m_render, Message, 0, 0) != FALSE;
+}
+
+void DockZOrder::Tick() {
+    if (!m_refresh) return;
+    Place();
+}
+
+// 只要「input 紧贴在 render 上面」且置顶状态一致，就不需要再动 Z 序。
+// 这一步很关键：EVENT_OBJECT_REORDER 在正常操作时每秒会来几十次，
+// 每次 EnumWindows 全窗口枚举 + 两次 SetWindowPos 会把 UI 线程拖慢，
+// 而且改 Z 序会让系统重算鼠标所在窗口，可能吞掉正在进行的点击。
+bool DockZOrder::PlacementStillValid() const {
+    if (!m_render || !m_input || !IsWindow(m_render) || !IsWindow(m_input)) return false;
+    const bool inputTop = (GetWindowLongPtrW(m_input, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    const bool renderTop = (GetWindowLongPtrW(m_render, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    if (m_summoned != (inputTop && renderTop)) return false;
+    return GetWindow(m_input, GW_HWNDNEXT) == m_render;
 }
 
 void DockZOrder::Place() {
     if (!m_render || !m_input || !IsWindow(m_render) || !IsWindow(m_input)) return;
     m_pending = false;
 
+    const ULONGLONG now = GetTickCount64();
+    if (!m_force) {
+        // 事件驱动的重排节流到 200ms：事件风暴里合并成一次。
+        if (now < m_nextPlaceTick) return;
+        // 鼠标按下期间改 Z 序，命中窗口会在 DOWN 与 UP 之间被换掉，
+        // 表现为「点几次才有反应」。等松手后由 Tick() 补上。
+        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) || (GetAsyncKeyState(VK_RBUTTON) & 0x8000)) return;
+    }
+    m_force = false;
+    m_refresh = false;
+    m_nextPlaceTick = now + 200;
+
+    if (PlacementStillValid()) return;
+
     if (m_summoned) {
         // 召唤态：临时置顶（输入窗在上，渲染窗紧随其后），保证盖住一切普通窗口。
-        SetWindowPos(m_input, HWND_TOPMOST, 0, 0, 0, 0, kPlaceFlags | SWP_SHOWWINDOW);
-        SetWindowPos(m_render, m_input, 0, 0, 0, 0, kPlaceFlags | SWP_SHOWWINDOW);
+        SetWindowPos(m_input, HWND_TOPMOST, 0, 0, 0, 0, kPlaceFlags);
+        SetWindowPos(m_render, m_input, 0, 0, 0, 0, kPlaceFlags);
         return;
     }
 
     const HWND ceiling = FindCeiling(m_render);
     if (ceiling) {
         // 插到最上层普通应用窗口的下面：后续任何应用都能自然盖住 Dock。
-        SetWindowPos(m_input, ceiling, 0, 0, 0, 0, kPlaceFlags | SWP_SHOWWINDOW);
-        SetWindowPos(m_render, m_input, 0, 0, 0, 0, kPlaceFlags | SWP_SHOWWINDOW);
+        SetWindowPos(m_input, ceiling, 0, 0, 0, 0, kPlaceFlags);
+        SetWindowPos(m_render, m_input, 0, 0, 0, 0, kPlaceFlags);
     } else {
         // 没有应用窗口时待在普通层顶部（桌面之上），不要掉到 Progman 下面。
-        SetWindowPos(m_render, HWND_TOP, 0, 0, 0, 0, kPlaceFlags | SWP_SHOWWINDOW);
-        SetWindowPos(m_input, m_render, 0, 0, 0, 0, kPlaceFlags | SWP_SHOWWINDOW);
+        SetWindowPos(m_render, HWND_TOP, 0, 0, 0, 0, kPlaceFlags);
+        SetWindowPos(m_input, m_render, 0, 0, 0, 0, kPlaceFlags);
     }
 }
 

@@ -32,12 +32,17 @@ public:
 
     // 请求一次重新摆放（异步投递到渲染窗口，避免在 WinEvent 回调里改 Z 序）。
     void Request();
-    // 实际执行摆放（在渲染窗口的消息处理里调用）。
+    // 实际执行摆放（在渲染窗口的消息处理里调用）。内部会节流并跳过「已经摆对」的情况。
     void Place();
+    // 每帧调用：把被节流掉的那次摆放补上。开销极小（只在有待办时才枚举窗口）。
+    void Tick();
 
 private:
     static void CALLBACK EventProc(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG object, LONG child,
                                    DWORD thread, DWORD time);
+
+    // 两窗是否已经处在期望的层叠关系上（置顶态一致 + render 紧贴 input 下方）。
+    bool PlacementStillValid() const;
 
     HWND m_render = nullptr;
     HWND m_input = nullptr;
@@ -45,4 +50,7 @@ private:
     bool m_pending = false;
     bool m_summoned = false;
     bool m_fallback = false;
+    bool m_refresh = false;      // 有未处理的重排请求
+    bool m_force = false;        // 召唤状态变化：跳过节流，立即落地
+    ULONGLONG m_nextPlaceTick = 0;
 };

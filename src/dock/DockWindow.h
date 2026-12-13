@@ -289,5 +289,6 @@ private:
     bool m_inputBandShrunk = false;// 输入窗口是否已收缩成 3px 触边条（带滞回）
     float m_autoHideLinger = 0.0f; // 收起前的驻留计时，防抖
     bool m_dockOverlapped = false; // 是否有窗口压住 Dock 所在区域（自动隐藏只在被压住时才收）
+    float m_pressStaleSec = 0.0f;  // 「按键已抬起但 UNUP 还没到」的宽限计时，避免快点击被吞
     float m_zTickAccum = 0.0f;     // 任务栏透明补偿计时
 };

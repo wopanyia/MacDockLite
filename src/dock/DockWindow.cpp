@@ -1999,15 +1999,30 @@ bool DockWindow::Step(float dt) {
 
     bool animating = false;
 
+    // 把被节流/延后的 Z 序摆放补上（鼠标松开后才允许重排，见 DockZOrder::Place）。
+    m_zorder.Tick();
+
     // 防止跨窗丢捕获或 WS_EX_NOACTIVATE 导致图标长期卡在半透明拖拽/按压状态。
-    if ((m_dragPhase == DragPhase::Active || m_pressedIndex >= 0) &&
-        (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
-        if (m_dragPhase == DragPhase::Active) {
-            FinishDrag(false);
+    if (m_dragPhase == DragPhase::Active || m_pressedIndex >= 0) {
+        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+            // 不能一检测到「按键已抬起」就立刻清掉按压态：一次快速点击里
+            // WM_LBUTTONUP 可能还在队列里没处理，这里抢先清空会把这次点击吞掉，
+            // 表现就是「点几次才反应」。给它 150ms 的宽限。
+            m_pressStaleSec += dt;
+            if (m_pressStaleSec >= 0.15f) {
+                if (m_dragPhase == DragPhase::Active) {
+                    FinishDrag(false);
+                } else {
+                    m_dragPhase = DragPhase::None;
+                }
+                m_pressedIndex = -1;
+                m_pressStaleSec = 0.0f;
+            }
         } else {
-            m_dragPhase = DragPhase::None;
+            m_pressStaleSec = 0.0f;
         }
-        m_pressedIndex = -1;
+    } else {
+        m_pressStaleSec = 0.0f;
     }
 
     // 兜底：若鼠标已实际离开 Dock 窗口区域（例如点击图标启动应用导致焦点切换、
@@ -2184,8 +2199,17 @@ bool DockWindow::Step(float dt) {
         }
     } else {
         // 非自动隐藏：沿用智能隐藏 / 触边唤出状态机。
+        // 触边唤出不再只依赖 WM_MOUSEMOVE：光标停在边缘不动时也要能唤出，
+        // 否则「鼠标移过去但没抖」会一直不弹出来。
+        if (m_occludedHide && !m_revealActive && m_edgeHeld) m_revealPending = true;
+
+        // 光标算「在 Dock 上」的三种情况：真的在窗口里、贴着停靠边（3px 内）、
+        // 落在已展开的底托上。把后两种也算进来，是修「鼠标移到 Dock 时反复
+        // 消失/出现」的关键：面板滑出后底部那条 3px 触边条已经不在窗口内，
+        // 旧逻辑会立刻判定「鼠标离开」→ 0.32s 后收起 → 又碰到边 → 再唤出。
+        const bool pointerOnDock = m_pointerInside || m_edgeHeld || m_cursorOverPlate;
         const bool keepVisible =
-            !m_occludedHide || m_revealActive || interactiveBusy || m_hotkeyRevealActive;
+            !m_occludedHide || m_revealActive || interactiveBusy || m_hotkeyRevealActive || pointerOnDock;
 
         if (m_occludedHide && !m_revealActive && m_revealPending) {
             m_revealHoldSec += dt;
@@ -2200,7 +2224,7 @@ bool DockWindow::Step(float dt) {
         }
 
         // 注意：快捷键呼出期间不要被「鼠标离开」冷却收回，否则鼠标还没走到 Dock 就消失了。
-        if (m_occludedHide && m_revealActive && !m_pointerInside && !interactiveBusy &&
+        if (m_occludedHide && m_revealActive && !pointerOnDock && !interactiveBusy &&
             !m_hotkeyRevealActive) {
             m_hideCooldownSec += dt;
             if (m_hideCooldownSec >= 0.32f) {
@@ -2645,6 +2669,9 @@ LRESULT DockWindow::HandleRenderMessage(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 m_taskbarAppearance.Tick(0.26f);
             } else if (wParam == kTimerEdgeProbe) {
                 ProbeEdge();
+                // 定时器不受动画状态影响，用它保证「按下期间被推迟的 Z 序摆放」
+                // 在松手后 90ms 内一定落地（空闲时渲染循环是阻塞的，Step 不会跑）。
+                m_zorder.Tick();
             } else if (wParam == kTimerZFallback) {
                 m_zorder.Place();
             }
