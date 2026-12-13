@@ -12,6 +12,11 @@ using winrt::Windows::Data::Json::JsonValueType;
 
 namespace {
 
+// Dock 上"控制面板"固定项的目标。用绝对路径（带 %WINDIR% 变量），
+// 这样 IconExtractor 能直接取到控制面板自身的图标，Launcher 也能直接 CreateProcess。
+constexpr const wchar_t* kControlPanelTarget = L"%WINDIR%\\System32\\control.exe";
+constexpr const wchar_t* kControlPanelName = L"控制面板";
+
 std::wstring ReadStringOr(const JsonObject& obj, std::wstring_view key, const std::wstring& def) {
     if (!obj.HasKey(key)) return def;
     const auto val = obj.Lookup(key);
@@ -53,8 +58,9 @@ DockConfig CreateDefaultConfig() {
     AppendIfValid(cfg.pinned, L"终端", L"%LOCALAPPDATA%\\Microsoft\\WindowsApps\\wt.exe");
     AppendIfValid(cfg.pinned, L"备忘录 (记事本)", L"%WINDIR%\\System32\\notepad.exe");
     AppendIfValid(cfg.pinned, L"计算器", L"shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
-    // 系统设置 + 任务管理器作为默认固定项（删除后可通过"重置配置"恢复）。
-    cfg.pinned.push_back({L"系统设置", L"ms-settings:", L"", L""});
+    // 控制面板 + 任务管理器作为默认固定项（删除后可通过"重置配置"恢复）。
+    // Win10 上直接开控制面板比 ms-settings: 更直观，也和 macOS 的"系统设置"图标位置一致。
+    AppendIfValid(cfg.pinned, L"控制面板", kControlPanelTarget);
     AppendIfValid(cfg.pinned, L"任务管理器", L"%WINDIR%\\System32\\Taskmgr.exe");
 
     if (cfg.pinned.empty()) {
@@ -195,6 +201,32 @@ DockConfig DockConfig::LoadOrCreateDefault() {
 
     if (cfg.pinned.empty()) cfg.pinned = CreateDefaultConfig().pinned;
 
+    // 旧版配置迁移：Dock 上原本固定的是"系统设置"(ms-settings:)，现在统一改成"控制面板"(control.exe)。
+    // 只迁移由默认项生成的那一条（名字叫"系统设置"/"设置"且指向 ms-settings:），
+    // 用户自己拖进来的 ms-settings 快捷方式不动。
+    std::vector<std::wstring> replacedTargets;
+    for (auto it = cfg.pinned.begin(); it != cfg.pinned.end();) {
+        const bool isSettings = _wcsnicmp(it->target.c_str(), L"ms-settings:", 12) == 0;
+        const bool isDefaultName = it->name == L"系统设置" || it->name == L"设置";
+        if (!isSettings || !isDefaultName) {
+            ++it;
+            continue;
+        }
+        replacedTargets.push_back(it->target);
+        // 已经另有控制面板固定项时，直接把这条重复的系统设置删掉。
+        const bool already = std::any_of(cfg.pinned.begin(), cfg.pinned.end(), [](const DockItemConfig& p) {
+            return _wcsicmp(p.target.c_str(), kControlPanelTarget) == 0;
+        });
+        if (already) {
+            it = cfg.pinned.erase(it);
+            continue;
+        }
+        it->name = kControlPanelName;
+        it->target = kControlPanelTarget;
+        it->customIcon.clear();
+        ++it;
+    }
+
     // 固定图标顺序（可选的 slotOrder 数组）
     if (root.HasKey(L"slotOrder")) {
         const auto val = root.Lookup(L"slotOrder");
@@ -203,6 +235,16 @@ DockConfig DockConfig::LoadOrCreateDefault() {
                 if (elem.ValueType() == JsonValueType::String) {
                     cfg.slotOrder.push_back(std::wstring(elem.GetString()));
                 }
+            }
+        }
+    }
+
+    // 承接上面的"系统设置 → 控制面板"迁移：slotOrder 里的标记也要一起换掉，
+    // 否则旧的 p:ms-settings: 找不到对应 pinned，图标会被兜底逻辑甩到末尾。
+    if (!replacedTargets.empty()) {
+        for (auto& token : cfg.slotOrder) {
+            for (const auto& oldTarget : replacedTargets) {
+                if (token == L"p:" + oldTarget) token = L"p:" + std::wstring(kControlPanelTarget);
             }
         }
     }
