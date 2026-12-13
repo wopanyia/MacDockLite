@@ -566,32 +566,69 @@ std::unique_ptr<DockWindow::ItemEntry> DockWindow::CreateSeparatorEntry() {
 }
 
 void DockWindow::EnsureSeparator() {
-    bool hasFixed = false;
-    bool hasRecent = false;
-    int sepIdx = -1;
-    size_t firstRecentIdx = m_items.size();
-
-    for (size_t i = 0; i < m_items.size(); ++i) {
-        const auto k = m_items[i]->kind;
-        if (IsFixedKind(k)) {
-            hasFixed = true;
-        } else if (k == DockSlotKind::Separator) {
-            sepIdx = static_cast<int>(i);
-        } else {
-            // Recent 等动态项
-            hasRecent = true;
-            if (firstRecentIdx == m_items.size()) firstRecentIdx = i;
+    // 分组：[系统] 启动台等系统项 | [自定义] 固定应用 | [运行中] 未固定窗口。
+    // 区间之间各插一根细线（不放文字标签）。位置都按「不含分隔线」的序号计算，
+    // 这样反复调用是幂等的，不会因为分隔线自己占位而错位。
+    const size_t cleanCount = [&]() {
+        size_t n = 0;
+        for (const auto& item : m_items) {
+            if (item->kind != DockSlotKind::Separator) ++n;
         }
+        return n;
+    }();
+
+    const size_t launchpadRun = [&]() {
+        size_t n = 0;
+        for (const auto& item : m_items) {
+            const auto k = item->kind;
+            if (k == DockSlotKind::Separator) continue;
+            if (k == DockSlotKind::Launchpad) ++n;
+            else break;
+        }
+        return n;
+    }();
+
+    size_t fixedRun = 0;
+    bool hasRecent = false;
+    for (const auto& item : m_items) {
+        const auto k = item->kind;
+        if (k == DockSlotKind::Separator) continue;
+        if (hasRecent) continue;
+        if (IsFixedKind(k)) ++fixedRun;
+        else hasRecent = true;
     }
 
-    const bool needSep = hasFixed && hasRecent;
-    if (needSep && sepIdx < 0) {
+    std::vector<size_t> want;
+    if (launchpadRun > 0 && launchpadRun < cleanCount) want.push_back(launchpadRun);
+    if (hasRecent && fixedRun > 0 && fixedRun < cleanCount) {
+        if (want.empty() || want.back() != fixedRun) want.push_back(fixedRun);
+    }
+
+    std::vector<size_t> have;
+    {
+        size_t cleanIdx = 0;
+        for (const auto& item : m_items) {
+            if (item->kind == DockSlotKind::Separator) have.push_back(cleanIdx);
+            else ++cleanIdx;
+        }
+    }
+    if (have == want) return;
+
+    // 重建：先摘掉旧线，再按目标位置插回去。
+    for (auto it = m_items.begin(); it != m_items.end();) {
+        if ((*it)->kind == DockSlotKind::Separator) {
+            m_itemsLayer.Children().Remove((*it)->visual);
+            it = m_items.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    size_t inserted = 0;
+    for (size_t pos : want) {
         auto sep = CreateSeparatorEntry();
         m_itemsLayer.Children().InsertAtTop(sep->visual);
-        m_items.insert(m_items.begin() + static_cast<ptrdiff_t>(firstRecentIdx), std::move(sep));
-    } else if (!needSep && sepIdx >= 0) {
-        m_itemsLayer.Children().Remove(m_items[sepIdx]->visual);
-        m_items.erase(m_items.begin() + sepIdx);
+        m_items.insert(m_items.begin() + static_cast<ptrdiff_t>(pos + inserted), std::move(sep));
+        ++inserted;
     }
 }
 
@@ -1042,13 +1079,21 @@ static bool IsDraggableKind(DockSlotKind kind) {
            kind == DockSlotKind::Recent;
 }
 
+// 返回「固定区末尾」在 m_items 中的下标（不是固定项个数）：分隔线跳过、不占固定位，
+// 遇到第一个运行中动态项即停，并把落在末尾的分隔线排除在外。
+// 所有调用点都是拿它当插入下标用，所以这里的返回值语义必须是下标。
 size_t DockWindow::FixedCount() const {
-    size_t cnt = 0;
+    size_t end = m_items.size();
     for (size_t i = 0; i < m_items.size(); ++i) {
-        if (IsFixedKind(m_items[i]->kind)) ++cnt;
-        else break;
+        const auto k = m_items[i]->kind;
+        if (k == DockSlotKind::Separator) continue;
+        if (!IsFixedKind(k)) {
+            end = i;
+            break;
+        }
     }
-    return cnt;
+    while (end > 0 && m_items[end - 1]->kind == DockSlotKind::Separator) --end;
+    return end;
 }
 
 int DockWindow::FindTrashIndex() const {

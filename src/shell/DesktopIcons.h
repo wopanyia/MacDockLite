@@ -16,7 +16,9 @@ bool SetHidden(bool hidden);
 // 判断屏幕上某点是否为桌面空白（不含任何桌面项目）。用于双击桌面空白处的判定。
 bool IsEmptyDesktopPoint(POINT screenPt);
 
-// 是否为桌面窗口（Progman / WorkerW / SHELLDLL_DefView / SysListView32 及其子窗口）。
+// 该点是否落在「桌面本身」上：顶层必须是 Progman / WorkerW，且祖先链里不能有资源管理器窗口。
+// 资源管理器文件夹 / 文件对话框内部也有 SHELLDLL_DefView + SysListView32，
+// 只按类名判断会让「在文件夹里双击」被误判成桌面双击。
 bool IsDesktopWindowAt(POINT screenPt);
 
 }  // namespace DesktopIcons

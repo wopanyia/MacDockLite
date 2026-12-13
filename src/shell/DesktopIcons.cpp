@@ -77,19 +77,32 @@ bool DesktopIcons::SetHidden(bool hidden) {
 
 bool DesktopIcons::IsDesktopWindowAt(POINT pt) {
     HWND hwnd = WindowFromPoint(pt);
-    for (int depth = 0; hwnd && depth < 8; ++depth) {
+    if (!hwnd) return false;
+
+    // 关键判据：命中的窗口必须挂在桌面（Progman / WorkerW）这棵顶层树下。
+    // 资源管理器文件夹窗口内部同样是 SHELLDLL_DefView + SysListView32，
+    // 早先只看「链路里有没有这些类名」，结果在文件夹（甚至文件对话框）里双击也被当成桌面双击。
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (!root) return false;
+    wchar_t rootCls[64]{};
+    if (GetClassNameW(root, rootCls, ARRAYSIZE(rootCls)) == 0) return false;
+    if (wcscmp(rootCls, L"Progman") != 0 && wcscmp(rootCls, L"WorkerW") != 0) return false;
+
+    // 双保险：链路里只要出现资源管理器窗口类名就否决（CabinetWClass = 普通文件夹窗口）。
+    // 注意不能要求「链路里必须有 SHELLDLL_DefView」——图标隐藏后命中的可能只是壁纸层，
+    // 那样反而会让「再双击一次恢复图标」失效。
+    for (HWND cur = hwnd; cur; cur = GetParent(cur)) {
         wchar_t cls[64]{};
-        if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) == 0) break;
-        if (wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0 ||
-            wcscmp(cls, L"SHELLDLL_DefView") == 0 || wcscmp(cls, L"SysListView32") == 0) {
-            return true;
-        }
-        hwnd = GetParent(hwnd);
+        if (GetClassNameW(cur, cls, ARRAYSIZE(cls)) == 0) break;
+        if (wcscmp(cls, L"CabinetWClass") == 0 || wcscmp(cls, L"ExploreWClass") == 0) return false;
     }
-    return false;
+    return true;
 }
 
 bool DesktopIcons::IsEmptyDesktopPoint(POINT screenPt) {
+    // 先确认这一点落在桌面本身上，再问 explorer 桌面列表「这个位置有没有图标」。
+    if (!IsDesktopWindowAt(screenPt)) return false;
+
     const DesktopHandles h = LocateDesktop();
     if (!h.listView) return false;
 

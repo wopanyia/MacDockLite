@@ -282,17 +282,17 @@ int DockLayout::HitTest(const DockLayoutResult& layout, float dipX, float dipY) 
 }
 
 int DockLayout::ComputeDragInsertSlot(const DockLayoutResult& layout, float dipAxisCoord,
-                                      size_t fixedCount) {
+                                      size_t fixedEndIndex) {
     const bool vertical = (layout.orientation != DockOrientation::Bottom);
     int slot = 0;
-    const size_t maxEnd = std::min(layout.items.size(), fixedCount);
-    for (size_t i = 0; i < maxEnd; ++i) {
+    // fixedEndIndex 是「固定区末尾」在 items 里的下标（分隔线参与下标但不参与判定）。
+    for (size_t i = 0; i < layout.items.size() && i < fixedEndIndex; ++i) {
         const auto k = layout.items[i].kind;
-        if (k == DockSlotKind::Separator || k == DockSlotKind::Recent) break;
+        if (k == DockSlotKind::Recent) break;
         const float center = vertical ? layout.items[i].centerY : layout.items[i].centerX;
         if (dipAxisCoord > center) slot = static_cast<int>(i + 1);
     }
-    return std::clamp(slot, 0, static_cast<int>(fixedCount));
+    return std::clamp(slot, 0, static_cast<int>(fixedEndIndex));
 }
 
 BounceSample DockLayout::SampleBounce(float elapsedSec, float maxJumpHeight, float periodSec) {

@@ -86,7 +86,7 @@ DockLayoutResult Compute(const std::vector<DockSlotInput>& inputs, float contain
 int HitTest(const DockLayoutResult& layout, float dipX, float dipY);
 
 // 根据指针主轴坐标计算拖拽应插入的槽位下标（落在固定图标区间内）。
-int ComputeDragInsertSlot(const DockLayoutResult& layout, float dipAxisCoord, size_t fixedCount);
+int ComputeDragInsertSlot(const DockLayoutResult& layout, float dipAxisCoord, size_t fixedEndIndex);
 
 // 采样 macOS 风格弹跳 + 落地挤压曲线。
 BounceSample SampleBounce(float elapsedSec, float maxJumpHeight, float periodSec = 0.62f);
